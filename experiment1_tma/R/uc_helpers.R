@@ -483,6 +483,10 @@ core_shape_scores <- function(m) {
 ## 05_uc_cellscape_style_table.R)
 ## -----------------------------------------------------------------------
 UC_DENSITY_CATEGORIES_CSV <- get0("UC_DENSITY_CATEGORIES_CSV", ifnotfound = file.path(CONFIG_DIR, "uc_density_categories.csv"))
+## the CellScape slide (consecutive section, all four sectors on one slide) -> column `slide`
+## (FL0035SectorA ...), so the rows line up with the CellScape tables; the Xenium slides
+## themselves (FL0033 = TMA_UC_A, FL0034 = TMA_UC_CD) go to the column xenium_slide
+UC_CELLSCAPE_SLIDE        <- get0("UC_CELLSCAPE_SLIDE", ifnotfound = "FL0035")
 UC_DENSITY_SLIDE_IDS      <- get0("UC_DENSITY_SLIDE_IDS", ifnotfound = c(TMA_UC_A = "FL0033", TMA_UC_CD = "FL0034"))
 UC_DENSITY_FOXP3_MIN      <- get0("UC_DENSITY_FOXP3_MIN", ifnotfound = 1)
 UC_DENSITY_SPLIT_CD8      <- get0("UC_DENSITY_SPLIT_CD8", ifnotfound = TRUE)    # generic T cells -> CD4 / CD8 by CD8A / CD8B
@@ -558,16 +562,17 @@ uc_density_category <- function(m, counts, cats, verbose = TRUE) {
   out
 }
 
-## CellScape core names from the Xenium core_id: slide (FL...Sector<s>), tma_core (A_1-c),
-## TMA_Sector_join (A), Koordinate_join (1c); `xslide` = Xenium slide_id of each core
-uc_cellscape_names <- function(cores, xslide, slide_ids = UC_DENSITY_SLIDE_IDS) {
+## CellScape core names from the Xenium core_id: slide (FL0035Sector<s>, UC_CELLSCAPE_SLIDE),
+## tma_core (A_1-c), TMA_Sector_join (A), Koordinate_join (1c), and xenium_slide (FL0033 /
+## FL0034 via UC_DENSITY_SLIDE_IDS); `xslide` = Xenium slide_id of each core
+uc_cellscape_names <- function(cores, xslide, slide_ids = UC_DENSITY_SLIDE_IDS, cs_slide = UC_CELLSCAPE_SLIDE) {
   key <- strsplit(core_key_from_id(cores), "|", fixed = TRUE)
   sector <- toupper(vapply(key, `[`, "", 1)); num <- vapply(key, `[`, "", 2); let <- tolower(vapply(key, `[`, "", 3))
   if (any(!xslide %in% names(slide_ids)))
-    message("No CellScape slide name for ", paste(unique(xslide[!xslide %in% names(slide_ids)]), collapse = ", "),
-            " -- the Xenium slide_id is used (set UC_DENSITY_SLIDE_IDS in config.R).")
+    message("No FL slide name for Xenium slide ", paste(unique(xslide[!xslide %in% names(slide_ids)]), collapse = ", "),
+            " -- its slide_id is used in xenium_slide (set UC_DENSITY_SLIDE_IDS in config.R).")
   fl <- ifelse(xslide %in% names(slide_ids), slide_ids[xslide], xslide)
-  data.frame(slide = paste0(fl, "Sector", sector), tma_core = sprintf("%s_%s-%s", sector, num, let),
-             TMA_Sector_join = sector, Koordinate_join = paste0(num, let),
+  data.frame(slide = paste0(cs_slide, "Sector", sector), tma_core = sprintf("%s_%s-%s", sector, num, let),
+             TMA_Sector_join = sector, Koordinate_join = paste0(num, let), xenium_slide = unname(fl),
              order = order(order(sector, suppressWarnings(as.integer(num)), let)), check.names = FALSE)
 }

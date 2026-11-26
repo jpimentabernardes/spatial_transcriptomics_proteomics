@@ -263,7 +263,8 @@ add("xenium_mean_cell_area_um2", if ("cell_area" %in% colnames(m)) frac(csum(m$c
 xslide <- m$slide_id[match(cores, m$core_id)]
 nm <- uc_cellscape_names(cores, xslide)
 out <- cbind(nm[, c("slide", "tma_core", "TMA_Sector_join", "Koordinate_join")], as.data.frame(cols, check.names = FALSE),
-             xenium_slide = xslide, xenium_core_id = cores, xenium_segmentation = SEGMENTATION)
+             xenium_slide = nm$xenium_slide, xenium_slide_id = xslide, xenium_core_id = cores,
+             xenium_segmentation = SEGMENTATION)
 if (isTRUE(UC_TABLE_CLINICAL)) {
   cl <- read_uc_clinical()
   if (!is.null(cl)) {
@@ -301,7 +302,7 @@ dict <- data.frame(columns = c(
   "ratio_intra_to_extra_*", "mean_raw_Cell_<channel>_Mean(_in_<celltype>(_<region>))", "*_density_per_mm2", "xenium_*",
   "NA"),
   xenium_meaning = c(
-    "CellScape core names from the Xenium core_id (slide = UC_DENSITY_SLIDE_IDS + Sector)",
+    "CellScape core names from the Xenium core_id (slide = the CellScape slide UC_CELLSCAPE_SLIDE + Sector; the Xenium slide is in xenium_slide)",
     sprintf("all cells / intraepithelial (>= %.0f%% of the %d nearest cells epithelial) / the rest", 100 * UC_TABLE_IE_FRAC, UC_TABLE_IE_K),
     "cells of the immune compartment (04 lineage, corrected by the label)",
     "tissue area of the core: occupied 20 um bins (holes and torn edges not counted)",

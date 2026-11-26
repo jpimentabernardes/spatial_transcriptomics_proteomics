@@ -27,8 +27,8 @@
 ## torn edges are not counted; CellScape may use the annotated core area instead --
 ## compare ratios between cores rather than absolute numbers if they differ.
 ##
-## slide = the CellScape slide of the Xenium slide + "Sector" + sector (UC_DENSITY_SLIDE_IDS:
-## TMA_UC_A = FL0033, TMA_UC_CD = FL0034 -> FL0033SectorA, FL0034SectorC, FL0034SectorD);
+## slide = the CellScape slide (UC_CELLSCAPE_SLIDE, FL0035) + "Sector" + sector -> FL0035SectorA ... D,
+## as in the CellScape tables (the Xenium slides FL0033 / FL0034 are in the counts table);
 ## tma_core = <sector>_<number>-<letter> (A_1-c), from the core_id.
 ##
 ## INPUT : xenium_<seg>_annotated.rds (04 / 04d), config/uc_density_categories.csv
@@ -84,7 +84,7 @@ out <- out[o, ]
 f <- file.path(EXPORT_DIR, sprintf("05uc_immune_densities_per_core_%s.csv", SEGMENTATION))
 utils::write.csv(out, f, row.names = FALSE, na = "NA")
 message("Density table (", nrow(out), " cores) -> ", f)
-qc <- data.frame(core_id = cores, xenium_slide = xslide, tma_core = nm$tma_core, area_mm2 = round(area, 4),
+qc <- data.frame(core_id = cores, xenium_slide = nm$xenium_slide, xenium_slide_id = xslide, tma_core = nm$tma_core, area_mm2 = round(area, 4),
                  n_cells = as.integer(table(factor(m$core_id, levels = cores))), cnt, check.names = FALSE)[o, ]
 save_table(qc, paste0("05uc_immune_density_counts_per_core_", SEGMENTATION))
 print(utils::head(out, 3), row.names = FALSE)
