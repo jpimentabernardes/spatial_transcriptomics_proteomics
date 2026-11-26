@@ -1,0 +1,38 @@
+channel,pos_name,genes,note
+CX3CR1_RNA,,CX3CR1,RNA probe in CellScape too: direct RNA-RNA comparison
+CXCL10_RNA,,CXCL10,RNA probe in CellScape too
+IL22_RNA,,IL22,RNA probe in CellScape too
+IL13_RNA,,IL13,RNA probe in CellScape too
+QPRT_RNA,,QPRT,RNA probe in CellScape too
+IL4_RNA,,IL4,RNA probe in CellScape too
+PD_L1_RNA,,CD274,RNA probe in CellScape too
+PD_1_RNA,,PDCD1,RNA probe in CellScape too
+IL23_RNA,,IL23A,RNA probe in CellScape too
+TIGIT_RNA,,TIGIT,RNA probe in CellScape too
+IFN_Y_RNA,,IFNG,RNA probe in CellScape too
+IL6_RNA,,IL6,RNA probe in CellScape too
+CD8a,CD8,CD8A;CD8B,
+MPO,MPO,MPO,
+CD56,,NCAM1,
+TCR_delta,TCRdelta,TRDC,
+EP,EP,EPX,eosinophil peroxidase
+Pho_Stat3,,STAT3,RNA cannot show phosphorylation: total STAT3 transcripts only
+Pho_Stat1,,STAT1,RNA cannot show phosphorylation: total STAT1 transcripts only
+CD4,CD4,CD4,
+ECP,ECP,RNASE3,eosinophil cationic protein
+CD11c,CD11c,ITGAX,
+CD68,CD68,CD68,
+CD163,CD163,CD163,
+CD20,CD20,MS4A1,
+FOXP3,FOXP3,FOXP3,
+FOXP3_2,,FOXP3,second FOXP3 antibody in CellScape: same gene
+CD3,CD3,CD3E;CD3D;CD3G,
+CD38,CD38,CD38,
+panCK,panCK,KRT8;KRT18;KRT19;KRT20,pan-cytokeratin: sum of the main colonic keratins
+Ki_67_So,Ki67,MKI67,
+ATP1A1,ATP1A1,ATP1A1,
+Lamin_B1,,LMNB1,
+B2M,,B2M,
+CK7,,KRT7,
+CD16,,FCGR3A;FCGR3B,
+CD15,,FUT4,CD15 is a glycan (Lewis X): FUT4 transcripts are only a proxy

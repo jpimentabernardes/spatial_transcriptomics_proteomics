@@ -477,3 +477,97 @@ core_shape_scores <- function(m) {
                       pmin(n_cells / 1500, 1))
   out
 }
+
+## -----------------------------------------------------------------------
+## CellScape-style immune categories and core names (05_uc_immune_density_table.R,
+## 05_uc_cellscape_style_table.R)
+## -----------------------------------------------------------------------
+UC_DENSITY_CATEGORIES_CSV <- get0("UC_DENSITY_CATEGORIES_CSV", ifnotfound = file.path(CONFIG_DIR, "uc_density_categories.csv"))
+UC_DENSITY_SLIDE_IDS      <- get0("UC_DENSITY_SLIDE_IDS", ifnotfound = c(TMA_UC_A = "FL0033", TMA_UC_CD = "FL0034"))
+UC_DENSITY_FOXP3_MIN      <- get0("UC_DENSITY_FOXP3_MIN", ifnotfound = 1)
+UC_DENSITY_SPLIT_CD8      <- get0("UC_DENSITY_SPLIT_CD8", ifnotfound = TRUE)    # generic T cells -> CD4 / CD8 by CD8A / CD8B
+## T cells (CD4 / CD8 / generic) with >= this many TRDC transcripts count as T_cells_GammaDelta,
+## as a TCR-delta stain would (the UC panel has no gd_T label); NA switches it off
+UC_DENSITY_GD_TRDC_MIN    <- get0("UC_DENSITY_GD_TRDC_MIN", ifnotfound = 1)
+
+read_uc_density_categories <- function(path = UC_DENSITY_CATEGORIES_CSV) {
+  cats <- read_config_csv(path, stringsAsFactors = FALSE)
+  for (c in c("label_regex", "require_all", "require_any")) {
+    if (!c %in% colnames(cats)) cats[[c]] <- ""
+    cats[[c]][is.na(cats[[c]])] <- ""
+  }
+  cats
+}
+
+## transcripts per cell of a gene set (summed; genes not on the panel are skipped)
+gene_sum <- function(counts, genes) {
+  g <- match_case(genes, rownames(counts)); g <- g[g %in% rownames(counts)]
+  if (length(g)) Matrix::colSums(counts[g, , drop = FALSE]) else rep(0, ncol(counts))
+}
+
+## one category per immune cell (NA = not counted): first matching row of the csv,
+## rows with gene rules first; then CD4 / CD8 split and FOXP3 (see 05_uc_immune_density_table.R)
+uc_density_category <- function(m, counts, cats, verbose = TRUE) {
+  lab <- tolower(m$label)
+  imm <- m$compartment == "Immune"
+  cd8 <- gene_sum(counts, c("CD8A", "CD8B")); foxp3 <- gene_sum(counts, "FOXP3")
+  out <- rep(NA_character_, nrow(m))
+  ## a gene rule: ";" separates genes, "|" separates alternatives within one entry
+  genes_ok <- function(txt, all = TRUE) {
+    ent <- trimws(unlist(strsplit(txt, ";"))); ent <- ent[nzchar(ent)]
+    if (!length(ent)) return(rep(TRUE, nrow(m)))
+    hits <- lapply(ent, function(e) {
+      g <- trimws(unlist(strsplit(e, "|", fixed = TRUE)))
+      gm <- match_case(g, rownames(counts)); miss <- g[!gm %in% rownames(counts)]
+      if (length(miss) && verbose) message("  not on the panel (ignored in the rule): ", paste(miss, collapse = ", "))
+      gm <- gm[gm %in% rownames(counts)]
+      if (!length(gm)) return(NULL)
+      Matrix::colSums(counts[gm, , drop = FALSE] > 0) > 0
+    })
+    hits <- hits[!vapply(hits, is.null, logical(1))]
+    if (!length(hits)) return(rep(!all, nrow(m)))
+    H <- do.call(cbind, hits)
+    if (all) rowSums(H) == ncol(H) else rowSums(H) > 0
+  }
+  has_rule <- nzchar(cats$require_all) | nzchar(cats$require_any)
+  for (k in c(which(has_rule), which(!has_rule))) {
+    rx <- cats$label_regex[k]
+    if (!nzchar(rx)) next
+    hit <- imm & is.na(out) & grepl(rx, lab, perl = TRUE)
+    if (has_rule[k]) {
+      if (verbose) message(cats$category[k], ": labels /", rx, "/",
+                           if (nzchar(cats$require_all[k])) paste0(" + all of ", cats$require_all[k]),
+                           if (nzchar(cats$require_any[k])) paste0(" + any of ", cats$require_any[k]))
+      hit <- hit & genes_ok(cats$require_all[k], TRUE) & genes_ok(cats$require_any[k], FALSE)
+    }
+    out[hit] <- cats$category[k]
+  }
+  if (UC_DENSITY_SPLIT_CD8) {
+    generic <- out %in% "T_cells_CD4" & grepl("^t_cell|^t cell|^t$", lab)   # generic T cells: CD8A / CD8B decides
+    out[generic & cd8 >= 1] <- "T_cells_CD8"
+  }
+  if (!is.na(UC_DENSITY_GD_TRDC_MIN) && any(toupper(rownames(counts)) == "TRDC") && "T_cells_GammaDelta" %in% cats$category) {
+    trdc <- gene_sum(counts, "TRDC")
+    gd <- out %in% c("T_cells_CD4", "T_cells_CD8") & trdc >= UC_DENSITY_GD_TRDC_MIN
+    if (verbose) message("T_cells_GammaDelta: ", sum(gd), " CD4 / CD8 T cells with >= ", UC_DENSITY_GD_TRDC_MIN,
+                         " TRDC transcript(s) (UC_DENSITY_GD_TRDC_MIN; NA = off)")
+    out[gd] <- "T_cells_GammaDelta"
+  }
+  out[out %in% "T_cells_CD4" & foxp3 >= UC_DENSITY_FOXP3_MIN] <- "T_cells_CD4FOXP3"
+  out[out %in% "T_cells_CD8" & foxp3 >= UC_DENSITY_FOXP3_MIN] <- "T_cells_CD8FOXP3"
+  out
+}
+
+## CellScape core names from the Xenium core_id: slide (FL...Sector<s>), tma_core (A_1-c),
+## TMA_Sector_join (A), Koordinate_join (1c); `xslide` = Xenium slide_id of each core
+uc_cellscape_names <- function(cores, xslide, slide_ids = UC_DENSITY_SLIDE_IDS) {
+  key <- strsplit(core_key_from_id(cores), "|", fixed = TRUE)
+  sector <- toupper(vapply(key, `[`, "", 1)); num <- vapply(key, `[`, "", 2); let <- tolower(vapply(key, `[`, "", 3))
+  if (any(!xslide %in% names(slide_ids)))
+    message("No CellScape slide name for ", paste(unique(xslide[!xslide %in% names(slide_ids)]), collapse = ", "),
+            " -- the Xenium slide_id is used (set UC_DENSITY_SLIDE_IDS in config.R).")
+  fl <- ifelse(xslide %in% names(slide_ids), slide_ids[xslide], xslide)
+  data.frame(slide = paste0(fl, "Sector", sector), tma_core = sprintf("%s_%s-%s", sector, num, let),
+             TMA_Sector_join = sector, Koordinate_join = paste0(num, let),
+             order = order(order(sector, suppressWarnings(as.integer(num)), let)), check.names = FALSE)
+}
