@@ -576,3 +576,20 @@ uc_cellscape_names <- function(cores, xslide, slide_ids = UC_DENSITY_SLIDE_IDS, 
              TMA_Sector_join = sector, Koordinate_join = paste0(num, let), xenium_slide = unname(fl),
              order = order(order(sector, suppressWarnings(as.integer(num)), let)), check.names = FALSE)
 }
+
+## intraepithelial cells: >= frac of the k nearest cells (same core) are epithelial
+## (05_uc_cellscape_style_table.R, 05_uc_genes_cellfree.R)
+UC_TABLE_IE_K    <- get0("UC_TABLE_IE_K", ifnotfound = 10)       # nearest cells looked at
+UC_TABLE_IE_FRAC <- get0("UC_TABLE_IE_FRAC", ifnotfound = 0.5)   # share of them epithelial -> intraepithelial
+UC_TABLE_IE_BIN  <- get0("UC_TABLE_IE_BIN", ifnotfound = 10)     # um, bins for the intraepithelial area
+uc_intraepithelial <- function(m, k_nn = UC_TABLE_IE_K, frac = UC_TABLE_IE_FRAC) {
+  epi <- m$compartment == "Epithelium"
+  intra <- rep(FALSE, nrow(m))
+  for (i in split(seq_len(nrow(m)), m$core_id)) {
+    if (length(i) < 3) { intra[i] <- epi[i]; next }
+    k <- min(k_nn, length(i) - 1)
+    nn <- RANN::nn2(as.matrix(m[i, c("x_um", "y_um")]), k = k + 1)$nn.idx[, -1, drop = FALSE]
+    intra[i] <- rowMeans(matrix(epi[i][nn], nrow = length(i))) >= frac
+  }
+  intra
+}

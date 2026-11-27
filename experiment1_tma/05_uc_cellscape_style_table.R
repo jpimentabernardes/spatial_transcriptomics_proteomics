@@ -49,9 +49,7 @@ source("R/helpers.R")
 source("R/uc_helpers.R")
 
 UC_MARKERS_CSV      <- get0("UC_MARKERS_CSV", ifnotfound = file.path(CONFIG_DIR, "uc_cellscape_markers.csv"))
-UC_TABLE_IE_K       <- get0("UC_TABLE_IE_K", ifnotfound = 10)       # nearest cells looked at
-UC_TABLE_IE_FRAC    <- get0("UC_TABLE_IE_FRAC", ifnotfound = 0.5)   # share of them epithelial -> intraepithelial
-UC_TABLE_IE_BIN     <- get0("UC_TABLE_IE_BIN", ifnotfound = 10)     # um, bins for the intraepithelial area
+## UC_TABLE_IE_K / _IE_FRAC / _IE_BIN (intraepithelial rule): R/uc_helpers.R
 UC_TABLE_POS_MIN    <- get0("UC_TABLE_POS_MIN", ifnotfound = 1)     # transcripts for "marker positive"
 UC_TABLE_PROINFL_REGEX <- get0("UC_TABLE_PROINFL_REGEX", ifnotfound = "")   # labels for ProInflammation_T_cells
 UC_TABLE_CLINICAL   <- get0("UC_TABLE_CLINICAL", ifnotfound = TRUE)  # append the de-identified clinical columns
@@ -91,13 +89,7 @@ if (length(na_types)) message("No Xenium definition (written as NA): ", paste(na
 message("Cells per type: ", paste(sprintf("%s %s", CS_TYPES, format(colSums(memb), big.mark = ",")), collapse = "; "))
 
 ## intraepithelial: >= IE_FRAC of the IE_K nearest cells (same core) are epithelial
-m$intra <- FALSE
-for (i in split(seq_len(nrow(m)), m$core_id)) {
-  if (length(i) < 3) { m$intra[i] <- epi[i]; next }
-  k <- min(UC_TABLE_IE_K, length(i) - 1)
-  nn <- RANN::nn2(as.matrix(m[i, c("x_um", "y_um")]), k = k + 1)$nn.idx[, -1, drop = FALSE]
-  m$intra[i] <- rowMeans(matrix(epi[i][nn], nrow = length(i))) >= UC_TABLE_IE_FRAC
-}
+m$intra <- uc_intraepithelial(m)
 message(sprintf("Intraepithelial: %.1f%% of all cells, %.1f%% of immune cells (>= %.0f%% of the %d nearest cells epithelial)",
                 100 * mean(m$intra), 100 * mean(m$intra[imm]), 100 * UC_TABLE_IE_FRAC, UC_TABLE_IE_K))
 
