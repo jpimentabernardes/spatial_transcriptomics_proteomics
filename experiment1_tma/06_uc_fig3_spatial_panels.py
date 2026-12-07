@@ -21,7 +21,8 @@ Definitions (fixed by the figure brief -- do not change without the PI):
 
 Nothing here names or marks the genes of the 17-gene CDC signature.
 
-    python 06_uc_fig3_spatial_panels.py --h5ad uc_cells.h5ad \
+    Rscript 06_uc_fig3_export.R          # Seurat object -> data/export/06uc_fig3 (niches of 05_uc_insights.R)
+    python 06_uc_fig3_spatial_panels.py --export-dir <project>/data/export/06uc_fig3 \
         --cdc-scores 10f_CDCgroup_locked_scores_Xenium.csv \
         --biopsy-features spatial_features_per_biopsy.csv \
         --core-features tables/05uc_core_features.csv --out-dir fig3_row3
@@ -107,7 +108,10 @@ def stop(msg):
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--h5ad", required=True, help="per-cell AnnData: labels, niches, core, x/y in um")
+    src = p.add_mutually_exclusive_group(required=True)
+    src.add_argument("--export-dir", help="output of 06_uc_fig3_export.R (from the Seurat object): "
+                                          "<project>/data/export/06uc_fig3")
+    src.add_argument("--h5ad", help="or a per-cell AnnData: labels, niches, core, x/y in um")
     p.add_argument("--cdc-scores", required=True, help="10f_CDCgroup_locked_scores_Xenium.csv")
     p.add_argument("--biopsy-features", required=True, help="spatial_features_per_biopsy.csv")
     p.add_argument("--core-features", required=True, help="05uc_core_features.csv")
@@ -293,9 +297,27 @@ def load_cores(a, bio):
 
 
 # ---------------------------------------------------------------- 3. cells
+def read_export(d):
+    """cells.csv.gz + counts.mtx.gz (genes x cells) of 06_uc_fig3_export.R -> AnnData."""
+    import gzip
+    import anndata
+    import scipy.io
+    obs = pd.read_csv(os.path.join(d, "cells.csv.gz"), dtype={"cell": str, "core_id": str, "label": str, "niche": str})
+    with gzip.open(os.path.join(d, "counts.mtx.gz"), "rb") as f:
+        X = scipy.io.mmread(f).T.tocsr().astype(np.float32)
+    genes = [g.strip() for g in open(os.path.join(d, "genes.txt"))]
+    bc = [c.strip() for c in open(os.path.join(d, "cells.txt"))]
+    if bc != obs.cell.tolist():
+        obs = obs.set_index("cell").loc[bc].reset_index()
+    obs.index = obs.cell.to_numpy()
+    ad = anndata.AnnData(X=X, obs=obs.drop(columns=["x_um", "y_um"]), var=pd.DataFrame(index=genes))
+    ad.obsm["spatial"] = obs[["x_um", "y_um"]].to_numpy(float)
+    return ad
+
+
 def load_cells(a):
     import anndata
-    ad = anndata.read_h5ad(a.h5ad)
+    ad = read_export(a.export_dir) if a.export_dir else anndata.read_h5ad(a.h5ad)
     obs = ad.obs
     lab = a.label_col or next((c for c in ("label", "cell_type", "celltype", "annotation", "cell_label") if c in obs), None)
     nic = a.niche_col or next((c for c in obs.columns if re.search("niche", c, re.I)), None)
