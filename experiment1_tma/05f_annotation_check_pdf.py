@@ -477,6 +477,11 @@ def main(argv=None):
     # the clearest calls per label, for comparison
     easy = hard[hard.easy_rank.notna()].sort_values("easy_rank") if "easy_rank" in hard else hard.iloc[:0]
     easy = easy[easy.slide_id.isin(ctxs)]
+    if "easy_rank" not in hard:
+        print("!! no easiest-cells PDF: the 05e output has no 'easy_rank' column -- it was made by an older "
+              "05e_annotation_confidence.R; re-run the current 05e, then 05f")
+    elif not len(easy):
+        print("!! no easiest-cells PDF: no cell with easy_rank in the selected slides / cores / compartments")
     if len(easy) and (a.top_only or not a.cores):
         f = os.path.join(out_dir, "00_easiest_cells.pdf")
         with PdfPages(f) as pdf:
