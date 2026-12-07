@@ -14,6 +14,9 @@
 ## OUTPUT: data/export/06uc_fig3/cells.csv.gz   cell, core_id, label, compartment, niche, x_um, y_um
 ##         data/export/06uc_fig3/counts.mtx.gz  genes x cells (raw counts), genes.txt, cells.txt
 ##
+## The labels: the metadata column that contains most of the brief's 37 labels
+## (printed; EXP1_FIG3_LABEL_COL=<column> to choose another).
+##
 ## Run:   Rscript 06_uc_fig3_export.R
 ## =============================================================================
 
@@ -29,7 +32,30 @@ niche <- readRDS(nf)$niche
 message("Niches from ", nf, " (", format(file.info(nf)$mtime), "): ", format(length(niche), big.mark = ","), " cells")
 
 xen <- readRDS(obj_path("annotated"))
-m <- uc_cell_table(xen)
+
+## which metadata column holds the figure's 37 labels? (the brief's names; the niches of
+## 05_uc_insights.R were built on them). EXP1_FIG3_LABEL_COL=<column> to choose by hand.
+BRIEF_LABELS <- c("Colonocyte_mature", "Colonocyte_early", "BEST4_OTOP2_colonocyte", "Inflamed_colonocyte_DUOX2", "Goblet",
+  "Enteroendocrine", "Epithelial_other", "Tuft", "Stem", "Proliferating", "Paneth_cell_metaplasia", "Pyloric_gastric_metaplasia",
+  "T_cell", "CD8_T", "Tfh", "Treg", "Naive_central_memory_T", "gd_T", "Th17_ILC3", "ILC", "B_cell", "Plasma_cell",
+  "Macrophage", "IFN_response_macrophage", "Monocyte", "cDC1", "mregDC", "pDC", "Neutrophil", "Eosinophil", "Mast_cell",
+  "Fibroblast", "Inflammatory_fibroblast", "Smooth_muscle_myofibroblast", "Blood_endothelial", "HEV_endothelial",
+  "Lymphatic_endothelial")
+meta <- xen[[]]
+cand <- do.call(rbind, lapply(colnames(meta), function(cl) {
+  v <- meta[[cl]]
+  if (!(is.character(v) || is.factor(v))) return(NULL)
+  u <- unique(as.character(v)); if (length(u) < 5 || length(u) > 500) return(NULL)
+  data.frame(column = cl, n_values = length(u), brief_labels_found = sum(BRIEF_LABELS %in% u),
+             missing = paste(utils::head(setdiff(BRIEF_LABELS, u), 8), collapse = ", "))
+}))
+cand <- cand[order(-cand$brief_labels_found), ]
+message("Metadata columns vs the brief's 37 labels:")
+print(utils::head(cand[cand$brief_labels_found > 0, ], 10), row.names = FALSE, right = FALSE)
+label_col <- Sys.getenv("EXP1_FIG3_LABEL_COL", "")
+if (!nzchar(label_col)) label_col <- if (nrow(cand) && cand$brief_labels_found[1] > 0) cand$column[1] else UC_LABEL_COL
+message("Labels from column '", label_col, "'")
+m <- uc_cell_table(xen, label_col = label_col)
 m$niche <- unname(niche[rownames(m)])
 message(sprintf("Cells: %s in the UC cores, %s with a niche", format(nrow(m), big.mark = ","),
                 format(sum(!is.na(m$niche)), big.mark = ",")))
