@@ -21,6 +21,7 @@ the Xenium frame). One page per cell:
         [--input-dir /work/.../NTA_MTA_input] [--cores TUM_j1,A_4F] [--top-only]
 
 OUTPUT figures/05f_annotation_check/00_hardest_cells.pdf   the overall top list (05e, hardest first)
+       figures/05f_annotation_check/00_easiest_cells.pdf   for comparison: the clearest cells of every label
        figures/05f_annotation_check/<slide>_<core>.pdf       per core: 1-3 cells per compartment
                                                               (first page: the core with the cells numbered)
        With --cores the overall list is not rewritten (add --top-only to get it for those cores only).
@@ -180,7 +181,7 @@ def scalebar(ax, x0, x1, y1, um, colour="white"):
 
 
 # --------------------------------------------------------------------------
-def page(pdf, r, ctx, a):
+def page(pdf, r, ctx, a, tag=None):
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
     from matplotlib.patches import Circle, Rectangle
@@ -199,7 +200,8 @@ def page(pdf, r, ctx, a):
     outer = fig.add_gridspec(2, 1, height_ratios=[1, 1.3], hspace=0.13, left=0.02, right=0.985, top=0.91, bottom=0.07)
     top_gs = outer[0].subgridspec(1, 4, width_ratios=[1, 1, 1, 1.05], wspace=0.08)
     bot_gs = outer[1].subgridspec(1, 3, width_ratios=[1, 1, 0.8], wspace=0.1)
-    tag = f"#{int(r.global_rank)} overall  |  " if pd.notna(r.get("global_rank")) else ""
+    if tag is None:
+        tag = f"#{int(r.global_rank)} overall  |  " if pd.notna(r.get("global_rank")) else ""
     verdict = (f"but its transcripts look more like {r.runner_up}" if r.margin < 0
                else f"closest other label {r.runner_up}")
     fig.suptitle(f"{tag}{r.slide_id}  core {r.core_id}  |  {r.compartment}: called {r.label}, {verdict}  "
@@ -471,6 +473,16 @@ def main(argv=None):
             cover(pdf, f"The {len(top)} hardest calls overall ({seg})", top, a=a)
             for _, r in top.iterrows():
                 page(pdf, r, ctxs[r.slide_id], a)
+        print(f"-> {f}")
+    # the clearest calls per label, for comparison
+    easy = hard[hard.easy_rank.notna()].sort_values("easy_rank") if "easy_rank" in hard else hard.iloc[:0]
+    easy = easy[easy.slide_id.isin(ctxs)]
+    if len(easy) and (a.top_only or not a.cores):
+        f = os.path.join(out_dir, "00_easiest_cells.pdf")
+        with PdfPages(f) as pdf:
+            cover(pdf, f"The clearest calls: the {len(easy)} cells with the highest margin, per label ({seg})", easy, a=a)
+            for _, r in easy.iterrows():
+                page(pdf, r, ctxs[r.slide_id], a, tag=f"clearest {r.label}  |  ")
         print(f"-> {f}")
     if a.top_only:
         return

@@ -28,7 +28,9 @@
 ## Picked for viewing (05f_annotation_check_pdf.py):
 ##   per core x compartment the ANNOTCHECK_N_PER (default 3) lowest margins, and
 ##   the ANNOTCHECK_N_TOP (default 40) hardest cells overall (at most 3 per
-##   label -> runner-up pair, so one confused pair does not fill the list).
+##   label -> runner-up pair, so one confused pair does not fill the list), and
+##   for comparison the ANNOTCHECK_N_EASY (default 2) clearest cells of every label
+##   (highest margins; column easy_rank -> 00_easiest_cells.pdf).
 ##
 ## INPUT : xenium_<seg>_annotated.rds (04)
 ## OUTPUT: data/export/05e_hard_cells_<seg>.csv        picked cells + their markers and genes
@@ -44,6 +46,7 @@ source("R/helpers.R")
 ANNOTCHECK_MIN_TX   <- as.numeric(Sys.getenv("EXP1_ANNOTCHECK_MIN_TX", get0("ANNOTCHECK_MIN_TX", ifnotfound = 15)))
 ANNOTCHECK_N_PER    <- as.integer(Sys.getenv("EXP1_ANNOTCHECK_N_PER", get0("ANNOTCHECK_N_PER", ifnotfound = 3)))
 ANNOTCHECK_N_TOP    <- as.integer(Sys.getenv("EXP1_ANNOTCHECK_N_TOP", get0("ANNOTCHECK_N_TOP", ifnotfound = 40)))
+ANNOTCHECK_N_EASY   <- as.integer(Sys.getenv("EXP1_ANNOTCHECK_N_EASY", get0("ANNOTCHECK_N_EASY", ifnotfound = 2)))
 ANNOTCHECK_N_MARKERS <- get0("ANNOTCHECK_N_MARKERS", ifnotfound = 12)   # genes per label for the profiles
 ANNOTCHECK_MIN_LABEL <- get0("ANNOTCHECK_MIN_LABEL", ifnotfound = 20)   # labels with fewer cells: no profile
 ANNOTCHECK_SKIP_RX  <- get0("ANNOTCHECK_SKIP_RX", ifnotfound = "unclear|low_quality|unknown|unlabelled|^nan$")
@@ -170,7 +173,10 @@ per <- el |> dplyr::group_by(core_id, compartment) |> dplyr::slice_head(n = ANNO
   dplyr::mutate(rank_in_core_compartment = dplyr::row_number()) |> dplyr::ungroup()
 top <- el |> dplyr::group_by(label, runner_up) |> dplyr::slice_head(n = 3) |> dplyr::ungroup() |>
   dplyr::arrange(margin) |> dplyr::slice_head(n = ANNOTCHECK_N_TOP) |> dplyr::mutate(global_rank = dplyr::row_number())
-pick <- dplyr::full_join(as.data.frame(per), as.data.frame(top[, c("cell", "global_rank")]), by = "cell")
+easy <- el |> dplyr::arrange(dplyr::desc(margin)) |> dplyr::group_by(label) |> dplyr::slice_head(n = ANNOTCHECK_N_EASY) |>
+  dplyr::ungroup() |> dplyr::arrange(compartment, label, dplyr::desc(margin)) |> dplyr::mutate(easy_rank = dplyr::row_number())
+pick <- dplyr::full_join(as.data.frame(per), as.data.frame(top[, c("cell", "global_rank")]), by = "cell") |>
+  dplyr::full_join(as.data.frame(easy[, c("cell", "easy_rank")]), by = "cell")
 miss <- is.na(pick$label)
 if (any(miss)) pick[miss, setdiff(colnames(per), c("cell", "rank_in_core_compartment"))] <-
   el[match(pick$cell[miss], el$cell), setdiff(colnames(per), c("cell", "rank_in_core_compartment"))]
@@ -180,10 +186,12 @@ pick$genes_in_cell <- vapply(seq_len(ncol(cc)), function(k) {
   v <- cc[, k]; v <- v[v > 0]; v <- sort(v, decreasing = TRUE)
   paste(sprintf("%s:%d", names(v), as.integer(v))[seq_len(min(25, length(v)))], collapse = ";") }, "")
 pick$segger_cell_id <- substring(pick$cell, nchar(pick$slide_id) + 2)
-pick <- pick[order(is.na(pick$global_rank), pick$global_rank, pick$core_id, pick$compartment, pick$margin), ]
+pick <- pick[order(is.na(pick$global_rank), pick$global_rank, is.na(pick$easy_rank), pick$easy_rank,
+                   pick$core_id, pick$compartment, pick$margin), ]
 f <- file.path(EXPORT_DIR, sprintf("05e_hard_cells_%s.csv", SEGMENTATION))
 utils::write.csv(pick, f, row.names = FALSE, na = "")
-message("Picked ", nrow(pick), " cells (", sum(!is.na(pick$global_rank)), " in the overall top list) -> ", f)
+message("Picked ", nrow(pick), " cells (", sum(!is.na(pick$global_rank)), " in the overall top list, ", sum(!is.na(pick$easy_rank)),
+        " clearest per label) -> ", f)
 
 ## every cell, for the context panels
 lab_out <- cell[!is.na(cell$core_id), c("cell", "slide_id", "core_id", "x_um", "y_um", "compartment", "label", "margin", "core_check")]
