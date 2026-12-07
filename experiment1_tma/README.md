@@ -57,6 +57,9 @@ H&E (Xenium slide) ─► 07 register H&E → Xenium (--mode he) ─► QuPath r
 | 04c | `04c_annotation_per_organ_all_lineages.R` | R | Per organ, ALL lineages: separate clusterings for epithelium/NE (same groups + label files as 04b), immune and stroma (mesenchymal + endothelial), normal only and normal + matched tumours. One organ-level label per cell in `cell_type_organ_all` (04 label where an organ group was too small). |
 | 05 | `05_tma_first_insights.R` | R | Aim 1 and Aim 2 analyses (see table above) plus cellular niches. |
 | 05c | `05c_checkpoint_genes_by_compartment.R` | R | PDCD1, CD274, NCAM1 (CD56), CD8A, CD8B per cell with coordinates, core, organ and compartment (Epithelial/Tumour, T cells, Macrophage/DC, NK/ILC, ...; rules in `config/compartments.csv`) -> `data/export/05c_checkpoint_cells_<seg>_<slide>.csv.gz`, per-core summaries and figures for TMA_ORGAN and TMA_TUMOR. |
+| 05e | `05e_annotation_confidence.R` | R | How sure is each label: per compartment (Epithelial, Immune, Stroma) marker genes per label, Pearson r of every cell to each label profile, margin = r(own) - r(best other). Picks 1-3 least certain cells per core x compartment and the 40 hardest overall -> `data/export/05e_hard_cells_<seg>.csv`, per-label summary + figure. |
+| 05f | `05f_annotation_check_pdf.py` | Py | After 05e + 07c: one page per picked cell -- core overview, 120 um context (neighbours outlined by label), H&E of the same window, 40 um close-up of the molecules (assigned / not, label vs runner-up markers, size = qv), H&E close-up, transcripts per gene. `00_hardest_cells.pdf` + one PDF per core. |
+| 07c | `07c_he_autoalign.py` | Py | Automatic H&E (post-Xenium stain, NDPI/SVS) -> Xenium alignment: orientation search + affine on tissue masks (mutual information), then a small per-core rigid correction on haematoxylin vs DAPI. Writes `transforms_he_<slide>.json` (same format as 07) + QC figures. |
 | 07 | `07_register_modalities.py` | Py | With `--mode he`: transform from the H&E (Xenium slide) to Xenium µm, used by 09. (Its `--mode cellscape` is parked with the CellScape steps.) |
 | 09 | `09_he_regions.R` | R | Pathology regions drawn on H&E (QuPath GeoJSON) → transformed → assigned to cells → composition and immune targets per region. |
 
@@ -113,6 +116,9 @@ H&E (Xenium slide) ─► 07 register H&E → Xenium (--mode he) ─► QuPath r
    Rscript 04c_annotation_per_organ_all_lineages.R                    # per organ: epithelium + immune + stroma
    Rscript 05c_checkpoint_genes_by_compartment.R                      # PD-1 / PD-L1 / CD56 / CD8 table + figures
    Rscript 05_tma_first_insights.R
+   python 07c_he_autoalign.py --project-dir $EXP1_PROJECT_DIR --slide-id <slide> --xenium-dir <xenium outs>   # H&E in the folder
+   Rscript 05e_annotation_confidence.R                                # least certain labels
+   python 05f_annotation_check_pdf.py --project-dir $EXP1_PROJECT_DIR [--input-dir <folder of xenium outs>]
    python 07_register_modalities.py --mode he --project-dir $EXP1_PROJECT_DIR --slide-id <slide> \
        --xenium-dir <xenium outs> --moving-image <xenium-slide H&E> --refine image
    (QuPath annotations on the Xenium-slide H&E) ; Rscript 09_he_regions.R
