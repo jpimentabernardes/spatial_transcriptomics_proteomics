@@ -168,8 +168,12 @@ summ <- cell[!is.na(cell$margin) & !cell$skip_label, ] |>
 save_table(summ, paste0("05e_confidence_per_label_", SEGMENTATION))
 print(as.data.frame(summ), row.names = FALSE)
 d <- cell[!is.na(cell$margin) & !cell$skip_label, ]
-d$label <- factor(d$label, levels = summ$label[order(summ$compartment, -summ$median_margin)])
-p <- ggplot(d, aes(margin, label, fill = compartment)) +
+## a label can sit in more than one compartment (e.g. cells of one label with different lineages):
+## one row per compartment x label
+d$key <- factor(paste(d$compartment, d$label, sep = "::"),
+                levels = with(summ[order(summ$compartment, -summ$median_margin), ], paste(compartment, label, sep = "::")))
+p <- ggplot(d, aes(margin, key, fill = compartment)) +
+  scale_y_discrete(labels = function(x) sub("^.*::", "", x)) +
   geom_vline(xintercept = 0, colour = "grey40", linetype = 2) +
   geom_boxplot(outlier.size = 0.2, outlier.alpha = 0.2, linewidth = 0.3) +
   facet_grid(compartment ~ ., scales = "free_y", space = "free_y") +
