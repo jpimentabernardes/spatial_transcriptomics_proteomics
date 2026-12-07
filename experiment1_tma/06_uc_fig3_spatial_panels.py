@@ -86,7 +86,8 @@ STROMAL = ["Fibroblast", "Inflammatory_fibroblast", "Smooth_muscle_myofibroblast
 # "X (Compartment)" = a label split by compartment in R/uc_helpers.R
 EXTRA_UC_TO_PALETTE = {
     "Transit_amplifying": "TA cells", "Regenerative_REG": "Paneth cells (Pro)",
-    "FDC_CXCL13": "Interstitial cells"}
+    "FDC_CXCL13": "Interstitial cells", "CD4_T": "T cells", "Neural_PRPH": "Enteric neurons",
+    "M_cell_FAE": "Paneth cells (GF)"}
 PROLIF_BY_COMPARTMENT = {"epithel": "TA cells", "immune": "Proliferating immune cells",
                          "strom": "Pericytes", "endothel": "Pericytes"}
 LABEL_LINEAGE = {}          # label -> epithelial / immune / stromal / other, from the object's compartment column
@@ -239,19 +240,33 @@ def save(fig, out, name, pdf_pages=None):
 
 
 # ---------------------------------------------------------------- 1. biopsies
+def as_num(v):
+    """1 / 1.0 / '1' / yes / TRUE -> 1.0; no / FALSE -> 0.0; else numeric or NaN."""
+    s = pd.Series(v).astype(str).str.strip().str.lower()
+    s = s.replace({"yes": "1", "y": "1", "true": "1", "no": "0", "n": "0", "false": "0",
+                   "nan": "", "na": "", "none": ""})
+    return pd.to_numeric(s, errors="coerce").to_numpy()
+
+
 def coalesce(df, col):
     alt = col + "_bf"
     if alt not in df:
+        if col in df:
+            df[col] = as_num(df[col])
         return
     if col not in df:
-        df[col] = df[alt]
+        df[col] = as_num(df[alt])
     else:
-        both = df[col].notna() & df[alt].notna()
-        diff = both & (df[col].astype(str) != df[alt].astype(str))
+        a_, b_ = as_num(df[col]), as_num(df[alt])
+        both = ~np.isnan(a_) & ~np.isnan(b_)
+        diff = both & (a_ != b_)
         if diff.any():
+            ex = ", ".join(f"{m}: {x!r} vs {y!r}" for m, x, y in
+                           zip(df.MolRem[diff].head(5), df[col][diff].head(5), df[alt][diff].head(5)))
             stop(f"{col} differs between the 10f file and spatial_features_per_biopsy.csv for "
-                 f"{int(diff.sum())} biopsies (MolRem {', '.join(df.loc[diff, 'MolRem'].astype(str).head(5))})")
-        df[col] = df[col].where(df[col].notna(), df[alt])
+                 f"{int(diff.sum())} biopsies ({ex})")
+        df[col] = np.where(np.isnan(a_), b_, a_)
+        note(f"  {col}: in both files, identical where both are given")
     df.drop(columns=alt, inplace=True)
 
 
