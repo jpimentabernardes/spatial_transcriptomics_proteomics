@@ -53,6 +53,8 @@ def parse_args(argv=None):
     p.add_argument("--segger-raw", default=None, help="default <project>/data/segmentation/segger_raw (<slide>/segger_segmentation.parquet)")
     p.add_argument("--cores", default=None, help="only these cores (comma separated)")
     p.add_argument("--top-only", action="store_true", help="only the overall top list")
+    p.add_argument("--compartments", default=None, help="only these compartments, e.g. Immune")
+    p.add_argument("--cores-csv", default=None, help="default <project>/tables/02_cores_all.csv (core circles)")
     p.add_argument("--zoom-um", type=float, default=120.0)
     p.add_argument("--close-um", type=float, default=40.0)
     p.add_argument("--dpi", type=float, default=150, help="image resolution in the PDF (higher = sharper, bigger files)")
@@ -210,14 +212,17 @@ def page(pdf, r, ctx, a):
         ax.set_title(title, color="white", fontsize=9.5)
 
     # core overview
-    ax = fig.add_subplot(top_gs[0]); dark(ax, f"core {r.core_id} (DAPI)")
+    ax = fig.add_subplot(top_gs[0]); dark(ax, f"core {r.core_id} (DAPI; dashed = core circle from 02)")
     ov, ext = ctx["core_img"].get(r.core_id, (None, None))
     if ov is not None:
         ax.imshow(stretch(ov), cmap="gray", extent=ext)
+    circ = ctx["core_circle"].get(r.core_id)
+    if circ is not None:
+        ax.add_patch(Circle(circ[:2], circ[2], fill=False, ec="#5BE37D", lw=1, ls=(0, (4, 3))))
     ax.add_patch(Rectangle((x - Z, y - Z), 2 * Z, 2 * Z, fill=False, ec="#FF5A5A", lw=1))
     ax.add_patch(Circle((x, y), Z * 0.18, fill=False, ec="#FF5A5A", lw=1.6))
-    if ext:
-        ax.set_xlim(ext[0], ext[1]); ax.set_ylim(ext[2], ext[3])
+    if ext:                                               # widened if the cell lies outside its core
+        ax.set_xlim(min(ext[0], x - Z), max(ext[1], x + Z)); ax.set_ylim(max(ext[2], y + Z), min(ext[3], y - Z))
     ax.set_aspect("equal")
 
     # context zoom: neighbours outlined -- same label yellow, runner-up label cyan, others grey
@@ -272,6 +277,9 @@ def page(pdf, r, ctx, a):
               f"rank in core/{r.compartment}: {int(r.rank_in_core_compartment)}" if pd.notna(r.get("rank_in_core_compartment")) else ""]
     ax.text(0.03, 0.97, "\n".join(lines), color="white", va="top", ha="left", family="monospace", fontsize=8.6,
             transform=ax.transAxes)
+    chk = str(r.get("core_check", "") or "")
+    if chk and chk not in ("ok", "nan"):
+        ax.text(0.03, 0.14, f"core: {chk}", color="#FF5A5A", fontsize=8.6, fontweight="bold", transform=ax.transAxes)
     ax.text(0.03, 0.03, "margin = similarity to own label - to runner-up\n< 0: the cell looks more like the runner-up",
             color="#AAAAAA", fontsize=7, transform=ax.transAxes)
 
@@ -353,6 +361,10 @@ def cover(pdf, title, rows, ctx=None, a=None):
         ov, ext = ctx["core_img"][rows.core_id.iloc[0]]
         ax = fig.add_axes([0.47, 0.1, 0.5, 0.8])
         ax.imshow(stretch(ov) * 0.7, cmap="gray", extent=ext, vmin=0, vmax=1)
+        circ = ctx["core_circle"].get(rows.core_id.iloc[0])
+        if circ is not None:
+            from matplotlib.patches import Circle
+            ax.add_patch(Circle(circ[:2], circ[2], fill=False, ec="#5BE37D", lw=1, ls=(0, (4, 3))))
         for k, (_, r) in enumerate(rows.iterrows()):
             col = COMP_COL.get(r.compartment, "white")
             ax.scatter([r.x_um], [r.y_um], s=160, facecolors="none", edgecolors=col, linewidths=1.6)
@@ -382,6 +394,10 @@ def main(argv=None):
     if a.cores:
         keep = set(c.strip() for c in a.cores.split(","))
         hard = hard[hard.core_id.isin(keep)]
+    if a.compartments:
+        hard = hard[hard.compartment.isin([c.strip() for c in a.compartments.split(",")])]
+    cf = a.cores_csv or os.path.join(a.project_dir, "tables", "02_cores_all.csv")
+    cores_all = pd.read_csv(cf) if os.path.exists(cf) else pd.DataFrame()
     out_dir = os.path.join(a.project_dir, "figures", "05f_annotation_check")
     os.makedirs(out_dir, exist_ok=True)
     xd = xenium_dirs(a)
@@ -406,9 +422,19 @@ def main(argv=None):
         lvl_px = dpx * im.downsample
         ctx["core_img"] = {}
         ls = lab[lab.slide_id == slide]
+        ctx["core_circle"] = {}
+        cc = cores_all[cores_all.slide_id == slide] if len(cores_all) else cores_all
+        for cid in ls.core_id.dropna().unique():
+            k = cc[cc.core_id == cid] if len(cc) else cc
+            if len(k):
+                ctx["core_circle"][cid] = (float(k.x_center.iloc[0]), float(k.y_center.iloc[0]), float(k.radius.iloc[0]))
         for cid in h.core_id.unique():
-            c = ls[ls.core_id == cid]
-            x0, x1, y0, y1 = c.x_um.min() - 30, c.x_um.max() + 30, c.y_um.min() - 30, c.y_um.max() + 30
+            if cid in ctx["core_circle"]:
+                cx, cy, rr = ctx["core_circle"][cid]
+                x0, x1, y0, y1 = cx - 1.3 * rr, cx + 1.3 * rr, cy - 1.3 * rr, cy + 1.3 * rr
+            else:
+                c = ls[ls.core_id == cid]
+                x0, x1, y0, y1 = c.x_um.min() - 30, c.x_um.max() + 30, c.y_um.min() - 30, c.y_um.max() + 30
             ctx["core_img"][cid] = dapi_crop(im, lvl_px, x0, y0, x1, y1)
         ctx["labels"] = dict(zip(ls.cell, ls.label))
         # H&E
