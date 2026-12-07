@@ -11,7 +11,7 @@
 ## immune-dense lamina propria.
 ##
 ## INPUT : xenium_<seg>_annotated.rds (UC slides), data/processed/05uc_core_features.rds
-## OUTPUT: data/export/06uc_fig3/cells.csv.gz   cell, core_id, label, niche, x_um, y_um
+## OUTPUT: data/export/06uc_fig3/cells.csv.gz   cell, core_id, label, compartment, niche, x_um, y_um
 ##         data/export/06uc_fig3/counts.mtx.gz  genes x cells (raw counts), genes.txt, cells.txt
 ##
 ## Run:   Rscript 06_uc_fig3_export.R
@@ -40,8 +40,11 @@ tt <- m[!is.na(m$niche), ] |> dplyr::count(niche, label) |> dplyr::group_by(nich
   dplyr::mutate(pct = 100 * n / sum(n)) |> dplyr::slice_max(pct, n = 4) |>
   dplyr::summarise(top_labels = paste(sprintf("%s %.0f%%", label, pct), collapse = ", "), .groups = "drop")
 print(as.data.frame(tt), row.names = FALSE, right = FALSE)
+lc <- m |> dplyr::count(compartment, label) |> dplyr::arrange(compartment, dplyr::desc(n))
+message("Labels per compartment (", length(unique(m$label)), " labels):")
+for (cp in unique(lc$compartment)) message("  ", cp, ": ", paste(lc$label[lc$compartment == cp], collapse = ", "))
 
-cells <- data.frame(cell = rownames(m), core_id = m$core_id, label = m$label, niche = m$niche,
+cells <- data.frame(cell = rownames(m), core_id = m$core_id, label = m$label, compartment = m$compartment, niche = m$niche,
                     x_um = round(m$x_um, 2), y_um = round(m$y_um, 2))
 gz <- gzfile(file.path(out, "cells.csv.gz"), "w"); utils::write.csv(cells, gz, row.names = FALSE, na = ""); close(gz)
 

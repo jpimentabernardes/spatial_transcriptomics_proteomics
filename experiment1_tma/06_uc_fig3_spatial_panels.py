@@ -82,6 +82,14 @@ IMMUNE = ["T_cell", "CD8_T", "Tfh", "Treg", "Naive_central_memory_T", "gd_T", "T
           "Mast_cell"]
 STROMAL = ["Fibroblast", "Inflammatory_fibroblast", "Smooth_muscle_myofibroblast", "Blood_endothelial",
            "HEV_endothelial", "Lymphatic_endothelial"]
+# labels of the object that are not in the brief's mapping (PROPOSED -- confirm with the PI);
+# "X (Compartment)" = a label split by compartment in R/uc_helpers.R
+EXTRA_UC_TO_PALETTE = {
+    "Transit_amplifying": "TA cells", "Regenerative_REG": "Paneth cells (Pro)",
+    "FDC_CXCL13": "Interstitial cells"}
+PROLIF_BY_COMPARTMENT = {"epithel": "TA cells", "immune": "Proliferating immune cells",
+                         "strom": "Pericytes", "endothel": "Pericytes"}
+LABEL_LINEAGE = {}          # label -> epithelial / immune / stromal / other, from the object's compartment column
 LINEAGE_COL = {"epithelial": "#b35806", "immune": "#36648b", "stromal": "#a6bddb", "other": "#bdbdbd"}
 LAYERS = [("N3", "Niche N3", "#C96A12"), ("N8", "Niche N8", "#7A4FB0"),
           ("Mast_cell", "Mast cells", "#7a8b8b"), ("Tuft", "Tuft cells", "#6A3D8A")]
@@ -145,11 +153,28 @@ def norm_niche(v):
 
 
 def lineage(lab):
+    if lab in LABEL_LINEAGE:
+        return LABEL_LINEAGE[lab]
     return "epithelial" if lab in EPITHELIAL else "immune" if lab in IMMUNE else "stromal" if lab in STROMAL else "other"
 
 
+def palette_entry(lab):
+    """Palette entry of a label: the brief's mapping, else the proposed extras, else None (grey)."""
+    if lab in UC_TO_PALETTE:
+        return UC_TO_PALETTE[lab]
+    if lab in EXTRA_UC_TO_PALETTE:
+        return EXTRA_UC_TO_PALETTE[lab]
+    m = re.match(r"^(.*?) \((.*)\)$", lab)
+    if m:
+        base, comp = m.group(1), m.group(2).lower()
+        if base == "Proliferating":
+            return next((v for k, v in PROLIF_BY_COMPARTMENT.items() if k in comp), None)
+        return palette_entry(base)
+    return None
+
+
 def label_colour(lab):
-    return PALETTE.get(UC_TO_PALETTE.get(lab, ""), "#CCCCCC")
+    return PALETTE.get(palette_entry(lab) or "", "#CCCCCC")
 
 
 def wilcox(a, b):
@@ -334,11 +359,21 @@ def load_cells(a):
         xy = obs[[xc, yc]].to_numpy(float)
     cells = pd.DataFrame({"core_id": obs[a.core_col].astype(str).to_numpy(), "label": obs[lab].astype(str).to_numpy(),
                           "niche": obs[nic].map(norm_niche).to_numpy(), "x": xy[:, 0], "y": xy[:, 1]}, index=obs.index)
+    if "compartment" in obs:
+        cells["compartment"] = obs["compartment"].astype(str).to_numpy()
+        lin = {"Epithelium": "epithelial", "Immune": "immune", "Stroma": "stromal"}
+        maj = cells.groupby("label").compartment.agg(lambda v: v.value_counts().index[0])
+        LABEL_LINEAGE.update({k: lin.get(v, "other") for k, v in maj.items()})
+        note("epithelium = compartment 'Epithelium' of the object (R/uc_helpers.R); labels per lineage: " +
+             "; ".join(f"{l}: {', '.join(sorted(k for k, v in LABEL_LINEAGE.items() if v == l))}"
+                       for l in ("epithelial", "immune", "stromal", "other")))
     note(f"AnnData: {ad.n_obs:,} cells x {ad.n_vars:,} genes; label column '{lab}', niche column '{nic}' "
          f"({obs[nic].astype(str).iloc[0]!r} -> {cells.niche.iloc[0]}), core column '{a.core_col}'")
     labs = sorted(cells.label.unique())
-    unk = [l for l in labs if l not in UC_TO_PALETTE]
-    note(f"labels: {len(labs)}" + (f"; not in the palette mapping (grey): {', '.join(unk)}" if unk else ""))
+    extra = [f"{l} -> {palette_entry(l)}" for l in labs if l not in UC_TO_PALETTE and palette_entry(l)]
+    unk = [l for l in labs if not palette_entry(l)]
+    note(f"labels: {len(labs)}" + (f"; NOT in the brief's palette mapping, proposed colour: {', '.join(extra)}" if extra else "")
+         + (f"; no palette entry (grey #CCCCCC): {', '.join(unk)}" if unk else ""))
     for need in ("Mast_cell", "Tuft"):
         if need not in labs:
             stop(f"label {need} not found")
@@ -359,7 +394,7 @@ def core_table(cells, cores_df):
             continue
         c = cells.loc[g.groups[cid]]
         n = len(c)
-        epi = c.label.isin(EPITHELIAL).sum()
+        epi = (c.compartment == "Epithelium").sum() if "compartment" in c else c.label.isin(EPITHELIAL).sum()
         d = {"core_id": cid, "n_cells_h5ad": n, "N3_pct": 100 * (c.niche == "N3").mean(),
              "N8_pct": 100 * (c.niche == "N8").mean(),
              "mast_per_mm2": (c.label == "Mast_cell").sum() / r.area_mm2 if r.area_mm2 > 0 else np.nan,
