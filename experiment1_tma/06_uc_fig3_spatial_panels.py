@@ -337,10 +337,17 @@ def load_cores(a, bio):
 
 
 # ---------------------------------------------------------------- 3. cells
+class CellData:
+    """Minimal stand-in for AnnData (X cells x genes, obs, var_names, obsm, layers) -- no anndata needed."""
+    def __init__(self, X, obs, var_names, obsm=None, layers=None):
+        self.X, self.obs, self.var_names = X, obs, pd.Index(var_names)
+        self.obsm, self.layers = obsm or {}, layers or {}
+        self.n_obs, self.n_vars = X.shape
+
+
 def read_export(d):
-    """cells.csv.gz + counts.mtx.gz (genes x cells) of 06_uc_fig3_export.R -> AnnData."""
+    """cells.csv.gz + counts.mtx.gz (genes x cells) of 06_uc_fig3_export.R -> CellData."""
     import gzip
-    import anndata
     import scipy.io
     obs = pd.read_csv(os.path.join(d, "cells.csv.gz"), dtype={"cell": str, "core_id": str, "label": str, "niche": str})
     with gzip.open(os.path.join(d, "counts.mtx.gz"), "rb") as f:
@@ -350,14 +357,20 @@ def read_export(d):
     if bc != obs.cell.tolist():
         obs = obs.set_index("cell").loc[bc].reset_index()
     obs.index = obs.cell.to_numpy()
-    ad = anndata.AnnData(X=X, obs=obs.drop(columns=["x_um", "y_um"]), var=pd.DataFrame(index=genes))
-    ad.obsm["spatial"] = obs[["x_um", "y_um"]].to_numpy(float)
-    return ad
+    return CellData(X, obs.drop(columns=["x_um", "y_um"]), genes, obsm={"spatial": obs[["x_um", "y_um"]].to_numpy(float)})
+
+
+def read_h5ad(path):
+    import anndata          # only for --h5ad
+    import scipy.sparse as sp
+    ad = anndata.read_h5ad(path)
+    X = ad.X if sp.issparse(ad.X) else sp.csr_matrix(ad.X)
+    layers = {"counts": sp.csr_matrix(ad.layers["counts"])} if "counts" in ad.layers else {}
+    return CellData(X.tocsr(), ad.obs.copy(), ad.var_names, obsm=dict(ad.obsm), layers=layers)
 
 
 def load_cells(a):
-    import anndata
-    ad = read_export(a.export_dir) if a.export_dir else anndata.read_h5ad(a.h5ad)
+    ad = read_export(a.export_dir) if a.export_dir else read_h5ad(a.h5ad)
     obs = ad.obs
     lab = a.label_col or next((c for c in ("label", "cell_type", "celltype", "annotation", "cell_label") if c in obs), None)
     nic = a.niche_col or next((c for c in obs.columns if re.search("niche", c, re.I)), None)
@@ -382,7 +395,7 @@ def load_cells(a):
         note("epithelium = compartment 'Epithelium' of the object (R/uc_helpers.R); labels per lineage: " +
              "; ".join(f"{l}: {', '.join(sorted(k for k, v in LABEL_LINEAGE.items() if v == l))}"
                        for l in ("epithelial", "immune", "stromal", "other")))
-    note(f"AnnData: {ad.n_obs:,} cells x {ad.n_vars:,} genes; label column '{lab}', niche column '{nic}' "
+    note(f"Cells: {ad.n_obs:,} cells x {ad.n_vars:,} genes; label column '{lab}', niche column '{nic}' "
          f"({obs[nic].astype(str).iloc[0]!r} -> {cells.niche.iloc[0]}), core column '{a.core_col}'")
     labs = sorted(cells.label.unique())
     extra = [f"{l} -> {palette_entry(l)}" for l in labs if l not in UC_TO_PALETTE and palette_entry(l)]
@@ -654,51 +667,67 @@ def counts_matrix(ad):
     return X if np.allclose(v, np.round(v)) else None
 
 
+def wilcoxon_one_vs_rest(X, grp, K):
+    """Two-sided Wilcoxon rank-sum of each group vs all other cells, per gene (normal approximation
+    with tie correction). X dense cells x genes, grp codes 0..K-1. Returns z, p (K x genes)."""
+    from scipy.stats import norm, rankdata
+    n, G = X.shape
+    n1 = np.bincount(grp, minlength=K).astype(float)
+    n2 = n - n1
+    z = np.zeros((K, G))
+    for g in range(G):
+        r = rankdata(X[:, g])
+        R1 = np.bincount(grp, weights=r, minlength=K)
+        _, t = np.unique(X[:, g], return_counts=True)
+        tie = (t ** 3 - t).sum() / (n * (n - 1)) if n > 1 else 0
+        sd = np.sqrt(n1 * n2 / 12 * ((n + 1) - tie))
+        U = R1 - n1 * (n1 + 1) / 2
+        z[:, g] = np.where(sd > 0, (U - n1 * n2 / 2) / np.where(sd > 0, sd, 1), 0)
+    return z, 2 * norm.sf(np.abs(z))
+
+
 def markers(ad, cells, a, out):
     import matplotlib.pyplot as plt
-    import scanpy as sc
-    keep_genes = ~ad.var_names.str.match(CTRL_RX)
-    ok = cells.niche.notna().to_numpy()
-    idx = np.flatnonzero(ok)
+    keep = np.flatnonzero(~ad.var_names.str.match(CTRL_RX))
+    gnames = np.asarray(ad.var_names[keep])
+    idx = np.flatnonzero(cells.niche.notna().to_numpy())
     rng = np.random.default_rng(a.seed)
     if len(idx) > a.n_sub:
         idx = np.sort(rng.choice(idx, a.n_sub, replace=False))
-    sub = ad[idx, keep_genes].copy()
-    C = counts_matrix(sub)
+    C = counts_matrix(ad)
+    M = (C if C is not None else ad.X)[idx][:, keep]
+    M = M.toarray() if hasattr(M, "toarray") else np.asarray(M)
+    M = M.astype(np.float32)
     if C is not None:
-        sub.X = C.copy()
-        sc.pp.normalize_total(sub, target_sum=1e4)
-        sc.pp.log1p(sub)
-        note(f"markers: {sub.n_obs:,} random cells (seed {a.seed}), {sub.n_vars} genes, counts -> normalize_total 1e4 + log1p")
+        lib = M.sum(1, keepdims=True)
+        M = np.log1p(M / np.where(lib > 0, lib, 1) * 1e4)
+        note(f"markers: {len(idx):,} random cells (seed {a.seed}), {len(keep)} genes, counts -> normalised to 1e4 + log1p")
     else:
-        note(f"markers: {sub.n_obs:,} random cells; X is not integer counts -> used as log-normalised")
-    sub.obs["niche"] = pd.Categorical(cells.niche.to_numpy()[idx], categories=[f"N{k}" for k in range(1, 9)])
-    sub = sub[sub.obs.niche.notna()].copy()
-    sc.tl.rank_genes_groups(sub, "niche", method="wilcoxon", reference="rest", pts=True, use_raw=False)
-    rg = sub.uns["rank_genes_groups"]
+        note(f"markers: {len(idx):,} random cells; X is not integer counts -> used as log-normalised")
+    cats_all = [f"N{k}" for k in range(1, 9)]
+    nich = cells.niche.to_numpy()[idx]
+    cats = [k for k in cats_all if (nich == k).any()]
+    grp = np.array([cats.index(v) for v in nich])
+    zsc, pv = wilcoxon_one_vs_rest(M, grp, len(cats))
     tabs = []
-    for k in sub.obs.niche.cat.categories:
-        if k not in rg["names"].dtype.names:
-            continue
-        t = pd.DataFrame({"niche": k, "gene": rg["names"][k], "scores": rg["scores"][k], "logFC": rg["logfoldchanges"][k],
-                          "p": rg["pvals"][k], "p_adj": rg["pvals_adj"][k]})
-        t["pct_in"] = 100 * rg["pts"][k].reindex(t.gene).to_numpy()
-        t["pct_out"] = 100 * rg["pts_rest"][k].reindex(t.gene).to_numpy()
-        tabs.append(t)
+    for i, k in enumerate(cats):
+        A, B = M[grp == i], M[grp != i]
+        mi, mo = A.mean(0), B.mean(0)
+        t = pd.DataFrame({"niche": k, "gene": gnames, "scores": zsc[i], "p": pv[i], "p_adj": bh(pv[i]),
+                          "logFC": np.log2((np.expm1(mi) + 1e-9) / (np.expm1(mo) + 1e-9)),
+                          "pct_in": 100 * (A > 0).mean(0), "pct_out": 100 * (B > 0).mean(0)})
+        tabs.append(t.sort_values("scores", ascending=False))
     mk = pd.concat(tabs, ignore_index=True)
     top = mk[mk.logFC > 0].groupby("niche").head(50)
     top[["niche", "gene", "logFC", "p", "p_adj", "pct_in", "pct_out", "scores"]].round(
         {"logFC": 3, "pct_in": 1, "pct_out": 1, "scores": 2}).to_csv(os.path.join(out, "niche_markers_N1-N8.csv"), index=False)
     genes, used = [], set()
-    for k in sub.obs.niche.cat.categories:
+    for k in cats:
         g = [x for x in mk[(mk.niche == k) & (mk.logFC > 0)].gene if x not in used][:a.n_markers]
         used.update(g)
         genes += [(k, x) for x in g]
     gl = [x for _, x in genes]
-    X = sub[:, gl].X
-    X = X.toarray() if hasattr(X, "toarray") else np.asarray(X)
-    nich = sub.obs.niche.to_numpy()
-    cats = [k for k in sub.obs.niche.cat.categories if (nich == k).any()]
+    X = M[:, [list(gnames).index(g) for g in gl]]
     mean = np.array([X[nich == k].mean(0) for k in cats])
     frac = np.array([(X[nich == k] > 0).mean(0) for k in cats]) * 100
     rng_ = mean.max(0) - mean.min(0)
@@ -731,7 +760,7 @@ def markers(ad, cells, a, out):
                  fontsize=8.5, loc="left", pad=14)
     save(fig, out, "figL_niche_markers_dotplot")
     plt.close(fig)
-    return sub, C is not None
+    return None, C is not None
 
 
 # ---------------------------------------------------------------- Fig L3 boxes
@@ -913,13 +942,14 @@ def main(argv=None):
 
     import importlib.metadata as md
     vers = []
-    for pkg in ("scanpy", "anndata", "numpy", "pandas", "scipy", "matplotlib"):
+    for pkg in ("numpy", "pandas", "scipy", "matplotlib"):
         try:
             vers.append(f"{pkg} {md.version(pkg)}")
         except Exception:
             pass
     note("software: python " + sys.version.split()[0] + ", " + ", ".join(vers) +
-         "; squidpy not used (neighbourhood = nearest-neighbour distances, scipy cKDTree)")
+         "; scanpy / squidpy not used (marker Wilcoxon = scipy rank-sum, one niche vs rest, "
+         "tie-corrected normal approximation, BH; neighbourhood = nearest-neighbour distances, scipy cKDTree)")
     with open(os.path.join(out, "fig3_row3_notes.txt"), "w") as f:
         f.write("\n".join(NOTES) + "\n")
     print(f"\nDone -> {out}")
