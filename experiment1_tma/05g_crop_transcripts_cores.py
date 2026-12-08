@@ -18,6 +18,11 @@ Columns of <slide>_transcripts_in_cores.parquet (and .csv.gz with --csv):
   segger_kept        True if segger assigned it to a cell and kept it (filtered == True)
   in_analysed_cell   True if that segger cell is in the analysed object, i.e. counted in 05c
   cell_label, compartment, lineage   of that cell (from 05c's per-cell export; empty otherwise)
+  cellscape_core     CellScape name of the core (e.g. C_1-j), when 02 used the 02b grid
+  x_cellscape_um, y_cellscape_um   the same position in the CellScape scan (microns, file orientation;
+                     CellScape pixel = micron / 0.18). From 02b's transform: per core, the core's
+                     CellScape centre + the 02b rotation/scale applied to the offset from the core's
+                     Xenium centre (serial sections: exact to the core, approximate inside it)
 
 No patient or sample identifiers are written (05c's patient_id column is NOT carried over).
 The cell ids themselves are left out unless --with-cell-ids.
@@ -37,6 +42,7 @@ Usage (NTA/MTA project, on a node with enough memory, ~3x the transcripts.parque
 
 import argparse
 import glob
+import json
 import os
 import sys
 
@@ -66,6 +72,8 @@ def parse_args(argv=None):
     p.add_argument("--cells-csv", default=None,
                    help="05c per-cell export; default: <project>/data/export/05c_checkpoint_cells_segger_<slide>.csv.gz")
     p.add_argument("--out-dir", default=None, help="default: <project>/data/export/05g_transcripts_cores")
+    p.add_argument("--cellscape-json", default=None,
+                   help="02b transform; default: <scripts>/config/core_grid/<slide>_cellscape_to_xenium.json")
     p.add_argument("--csv", action="store_true", help="also write a .csv.gz (large)")
     p.add_argument("--with-cell-ids", action="store_true", help="add the segger cell id column")
     return p.parse_args(argv)
@@ -107,6 +115,42 @@ def find_xenium_dir(a):
     listing = "\n  ".join(hits) if hits else "(none under <project>/input)"
     raise FileNotFoundError("the Xenium outs folder of the slide (the folder with transcripts.parquet) is "
                             "needed: give --xenium-dir <that folder>. transcripts.parquet files found:\n  " + listing)
+
+
+def cellscape_coords(a, cores, tx):
+    """Per transcript CellScape microns: core's CellScape centre + A^-1 (xenium - core's Xenium centre)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    jf = a.cellscape_json or os.path.join(here, "config", "core_grid", f"{a.slide_id}_cellscape_to_xenium.json")
+    if not os.path.isfile(jf):
+        print(f"NOTE: {jf} not found -- no CellScape coordinates (give --cellscape-json)")
+        return None, None, None
+    info = json.load(open(jf))
+    A = np.asarray(info["A"], dtype=np.float64)
+    t = np.asarray(info["t"], dtype=np.float64)
+    Ai = np.linalg.inv(A)
+    xc = cores["x_center"].to_numpy(dtype=np.float64)
+    yc = cores["y_center"].to_numpy(dtype=np.float64)
+    # default centre: global inverse of the Xenium centre
+    cs_c = (np.column_stack([xc, yc]) - t) @ Ai.T
+    how = "global 02b transform"
+    if "cellscape_core" in cores.columns:
+        cs = []
+        for f in info.get("cellscape_cores_csv", []) or []:
+            if os.path.isfile(f):
+                cs.append(pd.read_csv(f, usecols=lambda c: c in ("core", "centroid_x_um", "centroid_y_um")))
+        if cs:
+            cs = pd.concat(cs, ignore_index=True).drop_duplicates("core").set_index("core")
+            name = cores["cellscape_core"].astype(str)
+            hit = name.isin(cs.index).to_numpy()
+            cs_c[hit, 0] = cs.loc[name[hit], "centroid_x_um"].to_numpy()
+            cs_c[hit, 1] = cs.loc[name[hit], "centroid_y_um"].to_numpy()
+            how = f"per core (CellScape centre of {hit.sum()}/{len(cores)} cores) + 02b rotation/scale"
+        else:
+            print("NOTE: CellScape core table of 02b not found -- CellScape coordinates from the global transform")
+    k = tx["core_k"].to_numpy()
+    d = np.column_stack([tx["x_um"].to_numpy() - xc[k], tx["y_um"].to_numpy() - yc[k]]) @ Ai.T
+    print(f"CellScape coordinates: {how} ({jf})")
+    return (cs_c[k, 0] + d[:, 0]).round(2), (cs_c[k, 1] + d[:, 1]).round(2), how
 
 
 def assign_core(x, y, cores):
@@ -245,6 +289,13 @@ def main(argv=None):
     rad = cores["radius"].to_numpy()[tx["core_k"].to_numpy()] if "radius" in cores else np.nan
     tx["core_dist_rel"] = np.round(np.hypot(tx["x_um"] - cx, tx["y_um"] - cy) / rad, 3)
     tx["feature_type"] = tx["feature_name"].astype(str).map(feature_type)
+    if "cellscape_core" in cores.columns:
+        tx["cellscape_core"] = cores["cellscape_core"].astype(str).to_numpy()[tx["core_k"].to_numpy()]
+    cs_how = None
+    if {"x_center", "y_center"}.issubset(cores.columns):
+        xs, ys, cs_how = cellscape_coords(a, cores, tx)
+        if xs is not None:
+            tx["x_cellscape_um"], tx["y_cellscape_um"] = xs, ys
 
     # ---- segger
     if not os.path.isfile(seg_path):
@@ -319,9 +370,9 @@ def main(argv=None):
     summ.to_csv(os.path.join(out_dir, f"{a.slide_id}_per_core_summary.csv"), index=False)
 
     # ---- write
-    keep_cols = ["core_id", "core_dist_rel", "x_um", "y_um", "z_um", "feature_name", "feature_type", "qv",
+    keep_cols = ["core_id", "cellscape_core", "core_dist_rel", "x_um", "y_um", "z_um", "feature_name", "feature_type", "qv",
                  "overlaps_nucleus", "xenium_assigned", "segger_kept", "in_analysed_cell",
-                 "cell_label", "compartment", "lineage"]
+                 "cell_label", "compartment", "lineage", "x_cellscape_um", "y_cellscape_um"]
     if "cell_id" in tx.columns:
         tx["xenium_assigned"] = xenium_assigned(tx["cell_id"].to_numpy())
     if a.with_cell_ids:
@@ -342,6 +393,8 @@ def main(argv=None):
     doc = __doc__.split("Usage")[0]
     with open(os.path.join(out_dir, f"{a.slide_id}_README.txt"), "w") as fh:
         fh.write(doc + "\nqv check\n" + "\n".join(qv_lines) + "\n")
+        if cs_how:
+            fh.write(f"\nCellScape coordinates: {cs_how}\n")
         if check_lines:
             fh.write("\nRecount of the 05c per-cell counts from this file (all qv):\n" + "\n".join(check_lines) + "\n")
     print(f"Wrote {out_dir}/{a.slide_id}_per_core_summary.csv and _README.txt")
