@@ -32,7 +32,7 @@ many qv < 20 transcripts segger kept. That answers whether segger itself filtere
 
 Usage (NTA/MTA project, on a node with enough memory, ~3x the transcripts.parquet size):
   python 05g_crop_transcripts_cores.py --project-dir /work_ikmb/sukmb430/Spatial_TMA/work_NTA_MTA \\
-      --slide-id <MTA slide_id> --xenium-dir <its Xenium outs folder> [--cores C_1-a,C_1-b] [--csv]
+      --slide-id TMA_TUMOR [--xenium-dir <its Xenium outs folder>] [--cores C_1-a,C_1-b] [--csv]
 """
 
 import argparse
@@ -56,7 +56,9 @@ def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--project-dir", required=True)
     p.add_argument("--slide-id", required=True)
-    p.add_argument("--xenium-dir", required=True)
+    p.add_argument("--xenium-dir", default=None,
+                   help="the slide's Xenium outs folder (holds transcripts.parquet); "
+                        "default: xenium_dir of the slide in config/slides.csv")
     p.add_argument("--cores-csv", default=None, help="default: <project>/tables/02_cores_all.csv")
     p.add_argument("--cores", default=None, help="comma-separated core ids (default: all cores of the slide)")
     p.add_argument("--segger-parquet", default=None,
@@ -67,6 +69,36 @@ def parse_args(argv=None):
     p.add_argument("--csv", action="store_true", help="also write a .csv.gz (large)")
     p.add_argument("--with-cell-ids", action="store_true", help="add the segger cell id column")
     return p.parse_args(argv)
+
+
+def find_xenium_dir(a):
+    """--xenium-dir, else the slide's xenium_dir in config/slides.csv (relative to the project dir)."""
+    if a.xenium_dir and os.path.isfile(os.path.join(a.xenium_dir, "transcripts.parquet")):
+        return a.xenium_dir
+    if a.xenium_dir:
+        print(f"NOTE: no transcripts.parquet in {a.xenium_dir} -- looking the slide up in config/slides.csv")
+    here = os.path.dirname(os.path.abspath(__file__))
+    for f in (os.path.join(here, "config", "slides.csv"), os.path.join(a.project_dir, "config", "slides.csv")):
+        if not os.path.isfile(f):
+            continue
+        sl = pd.read_csv(f)
+        row = sl[sl["slide_id"].astype(str) == a.slide_id]
+        if row.empty:
+            continue
+        d = str(row["xenium_dir"].iloc[0])
+        if not os.path.isabs(d):
+            d = os.path.join(a.project_dir, d)
+        if os.path.isfile(os.path.join(d, "transcripts.parquet")):
+            print(f"Xenium folder of {a.slide_id} (from {f}): {d}")
+            return d
+        hits = sorted(glob.glob(os.path.join(d, "**", "transcripts.parquet"), recursive=True))
+        if len(hits) == 1:
+            print(f"Xenium folder of {a.slide_id} (from {f}): {os.path.dirname(hits[0])}")
+            return os.path.dirname(hits[0])
+        raise FileNotFoundError(f"slides.csv gives {d} for {a.slide_id}, but there is no transcripts.parquet "
+                                f"there -- give --xenium-dir <the Xenium outs folder>")
+    raise FileNotFoundError("the Xenium outs folder of the slide (the folder with transcripts.parquet) is "
+                            "needed: give --xenium-dir, or add the slide to config/slides.csv")
 
 
 def assign_core(x, y, cores):
@@ -187,6 +219,7 @@ def main(argv=None):
     out_dir = a.out_dir or os.path.join(pd_, "data", "export", "05g_transcripts_cores")
     os.makedirs(out_dir, exist_ok=True)
 
+    a.xenium_dir = find_xenium_dir(a)
     cores = pd.read_csv(cores_csv)
     cores = cores[(cores["slide_id"] == a.slide_id) & cores["core_id"].notna()].reset_index(drop=True)
     if a.cores:
