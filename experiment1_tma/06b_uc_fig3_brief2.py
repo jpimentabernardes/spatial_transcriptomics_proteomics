@@ -62,7 +62,10 @@ def parse_args(argv=None):
     p.add_argument("--cdc-scores", required=True)
     p.add_argument("--biopsy-features", required=True)
     p.add_argument("--core-features", required=True)
-    p.add_argument("--outcomes", required=True, help="spatial_outcomes_per_biopsy.csv")
+    p.add_argument("--outcomes", default=None,
+                   help="spatial_outcomes_per_biopsy.csv (Brief 2 section 1, made on the laptop). Without it the "
+                        "outcome table is built here from --biopsy-features + --cdc-scores; only hosp / surgery "
+                        "(hs, hs_L1) then stay empty, because they come from the clinical file")
     p.add_argument("--markers-csv", default=None, help="niche_markers_N1-N8.csv of the Brief 1 run")
     p.add_argument("--out-dir", default="fig3_brief2")
     p.add_argument("--main-cores", default="A_4m,A_3k",
@@ -183,8 +186,29 @@ def spearman(x, y):
 
 
 # ---------------------------------------------------------------- data
-def load_outcomes(path, bio28):
-    o = pd.read_csv(path)
+def build_outcomes(a):
+    """Brief 2 section 1 without the clinical file: spatial_features_per_biopsy.csv + the 10f groups."""
+    sf = pd.read_csv(a.biopsy_features)
+    grp = pd.read_csv(a.cdc_scores)
+    for d in (sf, grp):
+        d["MolRem"] = d["MolRem"].map(key)
+    keep = [c for c in ("MolRem", "Patient_ID", "Endo_Mayo", "Nancy", "Prior_biologics", "On_steroids", "On_biologic",
+                        "esc_2y", "y_L1", "CDC_score") if c in sf]
+    gcol = next((c for c in grp.columns if re.search("group", c, re.I)), None)
+    if gcol is None or "signature" not in grp:
+        stop(f"{a.cdc_scores} needs a Group and a signature column to build the outcome table")
+    o = sf[keep].merge(grp[["MolRem", gcol, "signature"]].rename(columns={gcol: "Group"}), on="MolRem", how="left")
+    if "CDC_score" in o:
+        o.loc[o.Group.isna() & o.CDC_score.notna(), "Group"] = "non-CDC-like"
+    o["hs"], o["hs_L1"] = np.nan, np.nan
+    note(f"outcome table built from {os.path.basename(a.biopsy_features)} + {os.path.basename(a.cdc_scores)} "
+         "(as Brief 2 section 1, without the clinical file): hs / hs_L1 not available -> those two columns stay empty")
+    return o
+
+
+def load_outcomes(path, bio28, a=None):
+    o = pd.read_csv(path) if path else build_outcomes(a)
+    path = path or "the built outcome table"
     if "MolRem" not in o:
         stop(f"no MolRem column in {path}")
     o["MolRem"] = o["MolRem"].map(key)
@@ -846,7 +870,7 @@ def main(argv=None):
     have = m[m.n_cells_h5ad.notna()].copy()
     note(f"per-core analyses of the 28: {len(have)} biopsies / cores ({int((have.esc_2y == 1).sum())} MTE)")
     note("== 4. outcomes")
-    outc = load_outcomes(a.outcomes, bio)
+    outc = load_outcomes(a.outcomes, bio, a)
 
     # ---------------- Fig K v2
     note("== Fig K v2")
