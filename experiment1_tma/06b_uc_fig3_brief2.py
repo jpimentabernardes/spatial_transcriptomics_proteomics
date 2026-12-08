@@ -66,6 +66,9 @@ def parse_args(argv=None):
                    help="spatial_outcomes_per_biopsy.csv (Brief 2 section 1, made on the laptop). Without it the "
                         "outcome table is built here from --biopsy-features + --cdc-scores; only hosp / surgery "
                         "(hs, hs_L1) then stay empty, because they come from the clinical file")
+    p.add_argument("--clinical", default=None,
+                   help="UCbiopsy_Spatial_Metadata_Endpoint.csv: only Study.ID (MolRem_<n>) and the hospitalisation / "
+                        "surgery columns are read, to make hs / hs_L1 as in Brief 2 section 1")
     p.add_argument("--markers-csv", default=None, help="niche_markers_N1-N8.csv of the Brief 1 run")
     p.add_argument("--out-dir", default="fig3_brief2")
     p.add_argument("--main-cores", default="A_4m,A_3k",
@@ -200,10 +203,53 @@ def build_outcomes(a):
     o = sf[keep].merge(grp[["MolRem", gcol, "signature"]].rename(columns={gcol: "Group"}), on="MolRem", how="left")
     if "CDC_score" in o:
         o.loc[o.Group.isna() & o.CDC_score.notna(), "Group"] = "non-CDC-like"
-    o["hs"], o["hs_L1"] = np.nan, np.nan
-    note(f"outcome table built from {os.path.basename(a.biopsy_features)} + {os.path.basename(a.cdc_scores)} "
-         "(as Brief 2 section 1, without the clinical file): hs / hs_L1 not available -> those two columns stay empty")
+    if a.clinical:
+        hs = clinical_hs(a.clinical)
+        o = o.merge(hs, on="MolRem", how="left")
+        note(f"outcome table built from {os.path.basename(a.biopsy_features)} + {os.path.basename(a.cdc_scores)} + "
+             f"hs / hs_L1 from {os.path.basename(a.clinical)} (Brief 2 section 1); biopsies without a clinical row: "
+             f"{int(o.hs_known.isna().sum())}")
+        o = o.drop(columns="hs_known")
+    else:
+        o["hs"], o["hs_L1"] = np.nan, np.nan
+        note(f"outcome table built from {os.path.basename(a.biopsy_features)} + {os.path.basename(a.cdc_scores)} "
+             "(as Brief 2 section 1, without the clinical file): hs / hs_L1 not available -> those two columns stay empty")
     return o
+
+
+def clinical_hs(path):
+    """hs / hs_L1 per MolRem, exactly as the R code of Brief 2 section 1. Reads only the key and the
+    hospitalisation / surgery columns; nothing of this file is written anywhere."""
+    first = open(path, encoding="utf-8-sig").readline()
+    sep = ";" if first.count(";") > first.count(",") else ","
+    hdr = pd.read_csv(path, sep=sep, nrows=0, encoding="utf-8-sig").columns
+    def col(*pats):
+        for pt in pats:
+            hit = [c for c in hdr if re.fullmatch(pt, c)]
+            if hit:
+                return hit[0]
+        stop(f"{os.path.basename(path)}: no column matching {pats}")
+    c_id = next((c for c in hdr if c in ("Molrem_number", "MolRem")), None) or col(r"Study[._ ]ID")
+    c_h, c_s = col(r"Hospitalisation_due_to_IBD"), col(r"IBD_surgery")
+    c_hm = col(r"Time_Till_Hospitalisation.*Months.*")
+    c_sm = col(r"Months_till_Surgery")
+    d = pd.read_csv(path, sep=sep, usecols=[c_id, c_h, c_s, c_hm, c_sm], encoding="utf-8-sig", dtype=str)
+    d["MolRem"] = d[c_id].astype(str).str.strip().str.replace(r"^MolRem[_ ]?", "", regex=True, case=False).map(key)
+    d = d[d[c_id].notna() & d.MolRem.str.fullmatch(r"\d+").fillna(False)]
+    d = d.drop_duplicates("MolRem")
+    h, sg = d[c_h].str.strip(), d[c_s].str.strip()
+    hs = np.where((h == "Yes") | (sg == "Yes"), 1.0, np.where((h == "No") & (sg == "No"), 0.0, np.nan))
+    hm = pd.to_numeric(d[c_hm], errors="coerce").to_numpy()
+    sm = pd.to_numeric(d[c_sm], errors="coerce").to_numpy()
+    with np.errstate(all="ignore"):
+        mon = np.fmin(hm, sm)                       # pmin(na.rm = TRUE)
+    mon = np.where(hs == 1, mon, np.nan)
+    hs_l1 = np.where((hs == 1) & (np.isnan(mon) | (mon < 1)), np.nan, hs)
+    out = pd.DataFrame({"MolRem": d.MolRem.to_numpy(), "hs": hs, "hs_L1": hs_l1, "hs_known": 1})
+    note(f"clinical file: {len(out)} MolRem biopsies (key column '{c_id}'); hs: {int(np.nansum(hs))} events, "
+         f"{int(np.sum(hs == 0))} without, {int(np.isnan(hs).sum())} unknown; hs_L1 events {int(np.nansum(hs_l1))} "
+         f"({int(np.sum((hs == 1) & np.isnan(hs_l1)))} events in month 0 / without a month removed)")
+    return out
 
 
 def load_outcomes(path, bio28, a=None):
