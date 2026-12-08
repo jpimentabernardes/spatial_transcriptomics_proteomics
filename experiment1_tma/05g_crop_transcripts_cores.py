@@ -97,8 +97,16 @@ def find_xenium_dir(a):
             return os.path.dirname(hits[0])
         raise FileNotFoundError(f"slides.csv gives {d} for {a.slide_id}, but there is no transcripts.parquet "
                                 f"there -- give --xenium-dir <the Xenium outs folder>")
+    # last resort: <project>/input/**/transcripts.parquet, the one whose path names the slide
+    hits = sorted(glob.glob(os.path.join(a.project_dir, "input", "**", "transcripts.parquet"), recursive=True))
+    mine = [h for h in hits if a.slide_id.lower() in h.lower()]
+    pick = mine if mine else hits
+    if len(pick) == 1:
+        print(f"Xenium folder of {a.slide_id} (found under {a.project_dir}/input): {os.path.dirname(pick[0])}")
+        return os.path.dirname(pick[0])
+    listing = "\n  ".join(hits) if hits else "(none under <project>/input)"
     raise FileNotFoundError("the Xenium outs folder of the slide (the folder with transcripts.parquet) is "
-                            "needed: give --xenium-dir, or add the slide to config/slides.csv")
+                            "needed: give --xenium-dir <that folder>. transcripts.parquet files found:\n  " + listing)
 
 
 def assign_core(x, y, cores):
