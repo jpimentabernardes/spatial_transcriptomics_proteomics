@@ -21,6 +21,9 @@ OUTPUT (out-dir)
   Supp:   suppEpithelium_renewal.png (A-E) + suppEpithelium_renewal_F.png (F), suppEpithelium_renewal.pdf (2 pages);
           suppEpi_activity.csv, suppEpi_MTE_allbiopsies.csv, suppEpi_steroid_effect.csv, suppEpi_denominator_AUC.csv,
           epithelial_crypt_genes_by_MTE.csv (no figure)
+  MTE:    mte_characteristics_forest, mte_characteristics_boxes, mte_example_cores (.png/.pdf);
+          mte_characteristics_stats.csv, mte_example_candidates.csv -- every cell type (per mm2, % of cells) and niche
+          vs MTE in all biopsies and in eMayo 0-1, and one example core per MTE group among eMayo 0-1 biopsies
   Fixes:  niche_outcome_*, feature_outcome_*, single_feature_vs_signature_AUC, single_feature_AUC.csv,
           suppN3_inflamed_vs_noninflamed, suppN3_candidate_cores.csv
   Notes:  fig_v3_notes.txt
@@ -81,6 +84,10 @@ def parse_args(argv=None):
     p.add_argument("--n-boot", type=int, default=2000, help="bootstrap resamples for the AUC CI (stratified by MTE)")
     p.add_argument("--no-zoom", action="store_true", help="panel K without the 300 µm zoom column")
     p.add_argument("--zoom-um", type=float, default=300)
+    p.add_argument("--mte-set", choices=["all", "28"], default="all",
+                   help="MTE characteristics: all biopsies with MTE data (default) or only the 28 CDC + CDC-like")
+    p.add_argument("--mte-max", type=int, default=30, help="at most this many characteristics in the MTE plots")
+    p.add_argument("--mte-example-cores", default="", help="restrict the MTE example cores to these core ids")
     return p.parse_args(argv)
 
 
@@ -601,6 +608,225 @@ def crypt_genes(ad, cells, have, out):
 
 
 # ---------------------------------------------------------------- main
+# ---------------------------------------------------------------- characteristics vs MTE (all / eMayo 0-1) + example cores
+def label_features(cells, cores):
+    """Per core, every called cell type: per mm2 and % of all cells."""
+    c = cells[cells.core_id.isin(cores.core_id)]
+    lab = pd.crosstab(c.core_id, c.label)
+    n = lab.sum(axis=1)
+    area = cores.set_index("core_id").area_mm2.reindex(lab.index)
+    out = {"core_id": lab.index.to_numpy()}
+    for L in lab.columns:
+        out[f"ct_{L}_per_mm2"] = (lab[L] / area).to_numpy()
+        out[f"ct_{L}_pct_all"] = (100 * lab[L] / n).to_numpy()
+    return pd.DataFrame(out)
+
+
+def char_info(col):
+    """column -> (display name, unit, kind, keys) for plots / maps."""
+    if col.startswith("ct_"):
+        L, unit = (col[3:-len("_per_mm2")], "per mm²") if col.endswith("_per_mm2") else (col[3:-len("_pct_all")], "% of cells")
+        return L.replace("_", " "), unit, "label", [L]
+    if col.startswith("mono_mac_"):
+        unit = "per mm²" if col.endswith("per_mm2") else "% of cells"
+        return "Inflamm. monocytes / macrophages", unit, "label", ["Monocyte", "Macrophage", "IFN_response_macrophage"]
+    k = col.split("_")[0]
+    return f"Niche {k}", "% of cells", "niche", [k]
+
+
+def mte_characteristics(a, ctx, ab, out):
+    """Every cell type (per mm2, % of cells) and niche (% of cells) vs MTE yes / no, in all biopsies with MTE and in
+    the eMayo 0-1 biopsies; one core per biopsy (most cells). Test: logistic model, log1p(x) z-scored, clustered SE by
+    patient (as the heatmaps); BH within each set. Then a forest plot, box plots and two example cores (eMayo 0-1)."""
+    import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
+    lf = label_features(ctx.cells, ctx.qc[ctx.qc.core_id.isin(ab.core_id)][["core_id", "area_mm2"]])
+    bb = ab[ab.core_id.isin(ctx.best.core_id)].merge(lf, on="core_id", how="left")
+    if a.mte_set == "28":
+        bb = bb[bb.MolRem.isin(set(ctx.have.MolRem))]
+    bb = bb[bb.esc_2y.notna() & bb.cluster.notna()].copy()
+    feats = [c for c in lf.columns if c != "core_id"] + [f"N{k}_pct_all" for k in range(1, 9)] + \
+            [c for c in ("mono_mac_per_mm2", "mono_mac_pct_all") if c in bb]
+    feats = [f for f in feats if not f.startswith("ct_Unclear")]
+    sparse = [f for f in feats if (pd.to_numeric(bb[f], errors="coerce").fillna(0) > 0).mean() < 0.10]
+    feats = b2.drop_constant(bb, [f for f in feats if f not in sparse], "MTE characteristics")
+    if sparse:
+        note(f"MTE characteristics: {len(sparse)} cell-type features present in < 10% of biopsies left out")
+    sets = {"all": bb, "eMayo 0-1": bb[bb.Endo_Mayo.isin([0, 1])]}
+    rows = []
+    for sname, d in sets.items():
+        y = d.esc_2y.to_numpy(float)
+        for f in feats:
+            r = logit_or(d, f, "esc_2y", [])
+            A = auc(d[f], y)
+            name, unit, _, _ = char_info(f)
+            rows.append({"characteristic": name, "unit": unit, "column": f, "set": sname, "n_biopsies": r["n"],
+                         "n_MTE": r["events"], "median_MTE_no": d[f][y == 0].median(), "median_MTE_yes": d[f][y == 1].median(),
+                         "auc": A, "direction": "higher in MTE yes" if A > 0.5 else "lower in MTE yes" if A < 0.5 else "",
+                         "OR_per_SD_log1p": r["OR"], "ci_low": r["lo"], "ci_high": r["hi"], "p": r["p"],
+                         "converged": r["converged"]})
+    st = pd.DataFrame(rows)
+    st["q_bh"] = np.nan
+    for sname in sets:
+        m = st.set == sname
+        st.loc[m, "q_bh"] = bh(st.loc[m, "p"].to_numpy())
+    for sname, d in sets.items():
+        note(f"MTE characteristics, {sname}: {len(d)} biopsies ({int(d.esc_2y.sum())} MTE, {d.cluster.nunique()} patients), "
+             f"{len(feats)} characteristics; q < 0.05: {int((st[st.set == sname].q_bh < 0.05).sum())}, "
+             f"nominal p < 0.05: {int((st[st.set == sname].p < 0.05).sum())}")
+    sel_q = sorted(set(st.column[st.q_bh < 0.05]))
+    if sel_q:
+        rule, sel = "BH q < 0.05 in all biopsies and / or in eMayo 0-1", sel_q
+    else:
+        rule, sel = "none passed BH; shown: nominal p < 0.05 in all biopsies and / or in eMayo 0-1", sorted(set(st.column[st.p < 0.05]))
+    best_p = st[st.column.isin(sel)].groupby("column").p.min().sort_values()
+    if len(best_p) > a.mte_max:
+        note(f"!! {len(best_p)} characteristics selected; the {a.mte_max} with the smallest p are plotted (all in the CSV)")
+    sel = best_p.index[:a.mte_max].tolist()
+    st["selected"] = st.column.isin(sel)
+    st["selection_rule"] = rule
+    st.to_csv(os.path.join(out, "mte_characteristics_stats.csv"), index=False, float_format="%.6g")
+    note(f"MTE characteristics selected ({rule}): {len(sel)}" + (": " + ", ".join(
+        f"{char_info(c)[0]} ({char_info(c)[1]})" for c in sel) if sel else ""))
+    if not sel:
+        note("!! no characteristic with p < 0.05 -> no MTE plots / example cores")
+        return
+    sa = st[(st.set == "all")].set_index("column")
+    se = st[(st.set == "eMayo 0-1")].set_index("column")
+    order = sorted(sel, key=lambda c: (sa.loc[c, "OR_per_SD_log1p"] if pd.notna(sa.loc[c, "OR_per_SD_log1p"]) else 1))
+    lab = [f"{char_info(c)[0]} ({char_info(c)[1]})" for c in order]
+    # ---- forest plot
+    n = len(order)
+    fig, ax = plt.subplots(figsize=(4.6, 0.26 * n + 1.1))
+    for j, (sname, t_, mk, colr) in enumerate((("all", sa, "o", "#222222"), ("eMayo 0-1", se, "s", "#8a8a8a"))):
+        for i, c in enumerate(order):
+            r = t_.loc[c]
+            if pd.isna(r.OR_per_SD_log1p):
+                continue
+            yy = i + (j - 0.5) * 0.3
+            ax.hlines(yy, r.ci_low, r.ci_high, color=colr, lw=0.9)
+            filled = pd.notna(r.q_bh) and r.q_bh < 0.05
+            ax.scatter(r.OR_per_SD_log1p, yy, marker=mk, s=16, zorder=3, lw=0.8, edgecolors=colr,
+                       facecolors=colr if filled else "white")
+    ax.axvline(1, color="#BBB", lw=0.6)
+    ax.set_xscale("log")
+    ax.set_yticks(range(n)); ax.set_yticklabels(lab, fontsize=6)
+    ax.set_ylim(n - 0.5, -0.7)
+    ax.set_xlabel("MTE: OR per SD of log1p(x) (95% CI, clustered SE by patient)", fontsize=6.5)
+    ax.tick_params(axis="x", labelsize=6)
+    clean_axes(ax)
+    na, ne = sets["all"], sets["eMayo 0-1"]
+    ax.legend(handles=[Line2D([], [], marker="o", ls="", mfc="#222", mec="#222", ms=4,
+                              label=f"all biopsies (n = {len(na)}, {int(na.esc_2y.sum())} MTE)"),
+                       Line2D([], [], marker="s", ls="", mfc="#8a8a8a", mec="#8a8a8a", ms=4,
+                              label=f"eMayo 0–1 (n = {len(ne)}, {int(ne.esc_2y.sum())} MTE)"),
+                       Line2D([], [], marker="o", ls="", mfc="white", mec="#555", ms=4, label="open: BH q ≥ 0.05")],
+              loc="upper center", bbox_to_anchor=(0.4, -0.36 / (0.77 * (0.26 * n + 1.1))), ncol=1, frameon=False, fontsize=6)
+    ax.set_title(f"Characteristics related to MTE ({rule})", fontsize=7, loc="left")
+    save(fig, out, "mte_characteristics_forest")
+    plt.close(fig)
+    # ---- box plots: all biopsies and eMayo 0-1, MTE no / yes
+    nc = min(5, n)
+    nr = int(np.ceil(n / nc))
+    rng = np.random.default_rng(a.seed + 21)
+    fig, axs = plt.subplots(nr, nc, figsize=(1.45 * nc, 1.75 * nr + 0.3), squeeze=False)
+    for k, c in enumerate(order[::-1]):
+        ax = axs.ravel()[k]
+        groups, cols_, xl = [], [], []
+        for sname in ("all", "eMayo 0-1"):
+            d = sets[sname]
+            for g in (0, 1):
+                groups.append(d[c][d.esc_2y == g].dropna().to_numpy())
+                cols_.append(G_COL[g])
+        pos = [0, 1, 2.6, 3.6]
+        ax.boxplot(groups, positions=pos, widths=0.6, showfliers=False, patch_artist=True,
+                   medianprops=dict(color="black", lw=1), boxprops=dict(fc="#F4F4F4", ec="#888", lw=0.7),
+                   whiskerprops=dict(lw=0.7, color="#888"), capprops=dict(lw=0.7, color="#888"))
+        for p_, v, col in zip(pos, groups, cols_):
+            ax.scatter(p_ + rng.uniform(-0.18, 0.18, len(v)), v, s=5, c=col, lw=0, alpha=0.75, zorder=3)
+        ax.set_xticks([0.5, 3.1]); ax.set_xticklabels(["all", "eMayo 0–1"], fontsize=6)
+        ax.tick_params(axis="y", labelsize=5.8)
+        name, unit, _, _ = char_info(c)
+        ax.set_ylabel(unit, fontsize=6)
+        pa, pe = sa.loc[c, "p"], se.loc[c, "p"]
+        ax.set_title(f"{name}\nall {fmt_p(pa)}; eMayo 0–1 {fmt_p(pe)}", fontsize=6)
+        clean_axes(ax)
+    for ax in axs.ravel()[n:]:
+        ax.axis("off")
+    fig.legend(handles=[Line2D([], [], marker="o", ls="", mfc=G_COL[g], mec="none", ms=4, label=G_NAME[g]) for g in (0, 1)],
+               loc="lower right", ncol=2, frameon=False, fontsize=6.5, bbox_to_anchor=(0.99, 0.0))
+    fig.text(0.01, 0.005, "one core per biopsy; p: logistic model, log1p(x) z-scored, clustered SE by patient", fontsize=5.8,
+             color="#444")
+    fig.subplots_adjust(left=0.07, right=0.99, top=1 - 0.45 / (1.75 * nr + 0.3), bottom=0.5 / (1.75 * nr + 0.3),
+                        hspace=0.95, wspace=0.55)
+    save(fig, out, "mte_characteristics_boxes")
+    plt.close(fig)
+    # ---- example cores, eMayo 0-1: MTE no and MTE yes closest to their group median of the MTE-direction score
+    d = ne.copy()
+    sign = {c: (1.0 if sa.loc[c, "auc"] > 0.5 else -1.0) for c in sel}
+    z = np.column_stack([b2.zlog(c, d[c].to_numpy(float)) * sign[c] for c in sel])
+    d["mte_direction_score"] = np.nanmean(z, axis=1)
+    d["group_median"] = d.groupby("esc_2y").mte_direction_score.transform("median")
+    d["dist_to_median"] = (d.mte_direction_score - d.group_median).abs()
+    d["skipped_reason"] = [ctx.skip.get(c, "") for c in d.core_id]
+    d = d.sort_values(["esc_2y", "dist_to_median"])
+    d["chosen"] = False
+    want = [c.strip() for c in a.mte_example_cores.split(",") if c.strip()]
+    for g in (0, 1):
+        ok = d[(d.esc_2y == g) & (d.skipped_reason == "") & d.mte_direction_score.notna()]
+        if want:
+            ok = ok[ok.core_id.isin(want)]
+        if len(ok):
+            d.loc[ok.index[0], "chosen"] = True
+    keep = ["core_id", "MolRem", "esc_2y", "Endo_Mayo", "nancy_tma", "On_steroids", "n_cells", "mte_direction_score",
+            "group_median", "dist_to_median", "skipped_reason", "chosen"]
+    d[[k for k in keep if k in d]].round(3).to_csv(os.path.join(out, "mte_example_candidates.csv"), index=False)
+    ch = d[d.chosen].sort_values("esc_2y")
+    note("MTE example cores (eMayo 0-1; score = mean of z(log1p x) x direction over the selected characteristics; "
+         "per group the core closest to the group median" + (", restricted to --mte-example-cores" if want else "") + "): "
+         + ", ".join(f"{G_NAME[r.esc_2y]} {r.core_id} (score {r.mte_direction_score:+.2f}, median {r.group_median:+.2f})"
+                     for _, r in ch.iterrows()))
+    if ch.esc_2y.nunique() < 2:
+        note("!! no example core for one of the groups -> map figure skipped")
+        return
+    # columns: cell types, up to 3 characteristics higher and 3 lower in MTE yes (one per cell type / niche)
+    seen, up, down = set(), [], []
+    for c in best_p.index:
+        if c not in sel:
+            continue
+        name, unit, kind, keys = char_info(c)
+        k_ = (kind, tuple(keys))
+        if k_ in seen:
+            continue
+        lst = up if sign[c] > 0 else down
+        if len(lst) < 3:
+            lst.append(c)
+            seen.add(k_)
+    cols = [{"kind": "celltype", "key": "celltype", "title": "Called cell types"}]
+    for c in up + down:
+        name, unit, kind, keys = char_info(c)
+        colr = G_COL[1] if sign[c] > 0 else G_COL[0]
+        arrow = "↑" if sign[c] > 0 else "↓"
+        cols.append({"kind": "multi", "key": c, "title": f"{name}\n({arrow} in MTE yes)",
+                     "hl": [(name, kind, keys, colr)]})
+    rows = []
+    for _, r in ch.iterrows():
+        st_ = "on steroids" if r.On_steroids == 1 else "steroid-free" if r.On_steroids == 0 else "steroids NA"
+        nn = f"{r.nancy_tma:.0f}" if pd.notna(r.nancy_tma) else "NA"
+        ann = {}
+        for c in up + down:
+            v = r[c]
+            unit = char_info(c)[1]
+            ann[c] = f"{v:.0f} per mm²" if unit == "per mm²" else f"{v:.1f}% of cells"
+        rows.append({"core_id": r.core_id, "colour": G_COL[r.esc_2y], "ann": ann,
+                     "label": f"{G_NAME[r.esc_2y]} · eMayo {int(r.Endo_Mayo)} · Nancy (TMA) {nn} · {st_}   ({r.core_id})"})
+    foot = ("Example cores among eMayo 0–1 biopsies: per group the core closest to the group median of the MTE-direction "
+            "score\n(mean z of log1p(x) over the selected characteristics, sign = direction in all biopsies). "
+            f"Selection: {rule}.")
+    b2.draw_grid(ctx.cells, rows, cols, out, "mte_example_cores", header="Spatial transcriptomics, whole core (same scale)",
+                 footer=foot, pw=1.35, label_w=0.05, row_titles=True)
+
+
 def main(argv=None):
     a = parse_args(argv)
     N_BOOT[0] = a.n_boot
@@ -728,6 +954,8 @@ def main(argv=None):
 
     note("== crypt / secretory genes in epithelial cells by MTE (table only)")
     crypt_genes(ad, cells, have, out)
+    note("== characteristics related to MTE (all biopsies and eMayo 0-1) + example cores")
+    mte_characteristics(a, ctx, ab, out)
     b2.write_notes(out, "fig_v3_notes.txt")
 
 

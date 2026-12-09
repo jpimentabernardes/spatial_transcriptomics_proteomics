@@ -698,7 +698,7 @@ def n3_figure(a, ad, cells, ab, skip, out):
         parts.append(dd)
     cand = pd.concat(parts, ignore_index=True)
     cand["dist_to_reference"] = (cand.rule_value - cand.rule_reference).abs()
-    cand["skipped_reason"] = cand.core_id.map(skip).fillna("")
+    cand["skipped_reason"] = [skip.get(c, "") for c in cand.core_id]
     cand = cand.sort_values(["candidate_for", "eligible", "dist_to_reference"], ascending=[True, False, True])
     cand["chosen"] = False
     taken = set()
