@@ -878,16 +878,29 @@ def zlog(col, x):
 CONSTANT_RX = r"comp.*(Treg|Eosinophil|Naive_central_memory_T).*pct"
 
 
-def drop_constant(df, feats, label):
-    """Brief 3 1.3: features constant across the units analysed (and comp Treg / Eosinophil / Naive central
-    memory T pct, named in the brief) are left out."""
-    const = [f for f in feats if pd.to_numeric(df[f], errors="coerce").dropna().nunique() <= 1]
-    named = [f for f in feats if re.search(CONSTANT_RX, f)]
-    gone = sorted(set(const) | set(named))
-    if gone:
-        note(f"{label}: {len(gone)} constant feature(s) left out: " + ", ".join(gone) +
-             ("" if set(named) <= set(const) else f" (named in the brief but NOT constant here: "
-              f"{', '.join(sorted(set(named) - set(const)))})"))
+def drop_constant(df, feats, label, sub=None, sub_label="the 28"):
+    """Brief 3 1.3: features constant across the units analysed, and comp Treg / Eosinophil / Naive central
+    memory T pct (named in the brief), are left out. sub: optional subset of df (e.g. the 28) where the named
+    features are also checked, so the notes say where they are constant."""
+    def nuniq(d, f):
+        return pd.to_numeric(d[f], errors="coerce").dropna().nunique()
+    const = [f for f in feats if nuniq(df, f) <= 1]
+    named = [f for f in feats if re.search(CONSTANT_RX, f) and f not in const]
+    if const:
+        note(f"{label}: {len(const)} constant feature(s) left out: " + ", ".join(sorted(const)))
+    if named:
+        parts = []
+        for f in sorted(named):
+            v = pd.to_numeric(df[f], errors="coerce").dropna()
+            t = f"{f} ({v.nunique()} distinct values, non-zero in {int((v != 0).sum())} of {len(v)} units"
+            if sub is not None:
+                w = pd.to_numeric(sub[f], errors="coerce").dropna()
+                t += (f"; in {sub_label}: " + ("constant" if w.nunique() <= 1 else
+                      f"{w.nunique()} distinct, non-zero in {int((w != 0).sum())} of {len(w)}"))
+            parts.append(t + ")")
+        note(f"{label}: {len(named)} feature(s) left out because Brief 3 section 1.3 names them as constant, "
+             "but they are NOT constant here: " + "; ".join(parts))
+    gone = set(const) | set(named)
     return [f for f in feats if f not in gone]
 
 
@@ -1206,7 +1219,7 @@ def run_brief2(a, ctx, figk_name="figK_core_maps_v2", figk_supp=True):
     bb = outc.merge(bc, on="MolRem", how="inner").merge(bf[["MolRem"] + xen], on="MolRem", how="left")
     for c in xen:
         bb[c] = pd.to_numeric(bb[c], errors="coerce")
-    xen = drop_constant(bb, xen, "feature heatmap")
+    xen = drop_constant(bb, xen, "feature heatmap", sub=bb[bb.MolRem.isin(d28.MolRem)])
     note(f"XEN_ features: {len(xen)}")
     bb["cdc_bin"] = np.where(bb.Group.isin(["CDC", "CDC-like"]), 1.0, np.where(bb.Group == "non-CDC-like", 0.0, np.nan))
     feats = xen + ["tuft_pct_epithelium", "mast_per_mm2"]
