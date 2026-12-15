@@ -345,7 +345,13 @@ def figure_maps(a, ctx, d, cf):
                  f"{c2.loc[cid, 'mast_per_mm2']:.0f} per mm², mono / mac ({' + '.join(MONO_LABELS)}) "
                  f"{c2.loc[cid, 'mono_mac_per_mm2']:.0f} per mm²")
     hdr = "Spatial transcriptomics, whole core per biopsy (same scale); highlighted cells drawn on top"
-    b2.draw_grid(ctx.cells, map_rows(sel, d, nancy_of, zoom), map_cols(not a.no_zoom), ctx.out, "figK_core_maps_v4",
+    rows = map_rows(sel, d, nancy_of, zoom)
+    hl = map_cols(True)[-1]["hl"]
+    for i, r in enumerate(rows):          # zoom: tuft + mast cells in the top core, monocytes / macrophages below
+        r["zoom_hl"] = hl[:2] if i == 0 else hl[2:]
+        r["ann"]["zoom"] = "tuft + mast cells" if i == 0 else "monocytes / macrophages"
+    note("  zoom: " + "; ".join(f"{r['core_id']} {r['ann']['zoom']}" for r in rows))
+    b2.draw_grid(ctx.cells, rows, map_cols(not a.no_zoom), ctx.out, "figK_core_maps_v4",
                  header=hdr, footer=foot, pw=1.6, label_w=0.05, row_titles=True)
     supp_sel, _ = b2.pick_k_cores(a, ctx, "supp")
     supp_sel = supp_sel.sort_values("esc_2y", kind="stable")

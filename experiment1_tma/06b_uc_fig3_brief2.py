@@ -437,13 +437,14 @@ def map_block(fig, cells, rows, cols, x0, y0, pw, label_w=1.05, gene_counts=None
             elif k == "zoom":
                 zx, zy = r["zoom"]
                 cz = c[c.x.between(zx, zx + zoom_w) & c.y.between(zy, zy + zoom_w)]
-                hits = [is_hit(cz, kd, keys) for _, kd, keys, _ in spec_hl(spec)]
+                zhl = r.get("zoom_hl") or spec_hl(spec)      # a row can highlight its own cell types in the zoom
+                hits = [is_hit(cz, kd, keys) for _, kd, keys, _ in zhl]
                 anyhit = np.any(hits, axis=0) if hits else np.zeros(len(cz), bool)
                 ep = is_epi(cz) & ~anyhit
                 rest = ~ep & ~anyhit
                 ax.scatter(cz.x[rest], cz.y[rest], s=(7 * ppz) ** 2, c=f3.BG, lw=0, rasterized=True)
                 ax.scatter(cz.x[ep], cz.y[ep], s=(7 * ppz) ** 2, c="#D2D2D2", lw=0, rasterized=True)
-                for h, (_, _, _, col) in zip(hits, spec_hl(spec)):
+                for h, (_, _, _, col) in zip(hits, zhl):
                     ax.scatter(cz.x[h], cz.y[h], s=(9 * ppz) ** 2, c=col, lw=0, rasterized=True, zorder=3)
             if k == "zoom":
                 zx, zy = r["zoom"]
