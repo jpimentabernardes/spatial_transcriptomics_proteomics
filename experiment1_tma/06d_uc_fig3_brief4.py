@@ -462,6 +462,17 @@ def figure_maps(a, ctx, d, cf):
         r["zoom_hl"] = hl[:2] if i == 0 else hl[2:]
         r["ann"]["zoom"] = "tuft + mast cells" if i == 0 else "monocytes / macrophages"
     note("  zoom: " + "; ".join(f"{r['core_id']} {r['ann']['zoom']}" for r in rows))
+    if zoom:
+        for r in rows:
+            if r.get("zoom") is None:
+                continue
+            zx, zy = r["zoom"]
+            cz = ctx.cells[(ctx.cells.core_id == r["core_id"]) & ctx.cells.x.between(zx, zx + a.zoom_um)
+                           & ctx.cells.y.between(zy, zy + a.zoom_um)]
+            shown = {nm for nm, *_ in r["zoom_hl"]}
+            parts = [f"{nm} {int(cz.label.isin(keys).sum())}" + ("" if nm in shown else " (not highlighted, drawn grey)")
+                     for nm, _, keys, _ in hl]
+            note(f"  cells in the {a.zoom_um:.0f} µm zoom window of {r['core_id']}: " + ", ".join(parts))
     b2.draw_grid(ctx.cells, rows, map_cols(not a.no_zoom), ctx.out, "figK_core_maps_v4",
                  header=hdr, footer=foot, pw=1.6, label_w=0.05, row_titles=True)
     supp_sel, _ = b2.pick_k_cores(a, ctx, "supp")
