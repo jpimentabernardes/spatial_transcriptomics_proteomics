@@ -21,6 +21,7 @@ OUTPUT (out-dir)
   fig3J_v4_score_features      (.png/.pdf, 5.5 x 2.6 in)
   figK_core_maps_v4, figK_core_maps_v4_supp (.png/.pdf)
   suppMast_denominators        (.png/.pdf, 4.5 x 2.4 in)
+  fig_v4_definition_check.csv  each score column vs counts in the core's cells (which definition it matches)
   fig_v4_values.csv            per biopsy values used in the plots (core id, MolRem number, MTE, steroids, features)
   fig_v4_notes.txt             everything printed
 
@@ -72,6 +73,10 @@ def parse_args(argv=None):
     p.add_argument("--zoom-um", type=float, default=300)
     p.add_argument("--mast-colour", default=MAST_COL,
                    help="highlight colour of mast cells in the maps (default: the Brief 1 palette colour)")
+    p.add_argument("--monomac-labels", default="auto",
+                   help="labels highlighted in the mono / mac map column: 'auto' = the label set whose density matches "
+                        "XEN_Inflam_mono_mac_per_mm2 (else Monocyte, Macrophage, IFN_response_macrophage), or a "
+                        "comma-separated list")
     p.add_argument("--font-path", default=None,
                    help="Arial .ttf file(s) or a folder with them (also searched: ~/.fonts, ~/.local/share/fonts, ~/fonts)")
     return p.parse_args(argv)
@@ -167,21 +172,32 @@ def compare(col, r, exp_auc, exp_p, exp_dir):
 
 
 def box_panel(ax, d, col, log, rng, ylab):
+    """Box plot + jittered points, MTE no vs yes. log: log10 axis; if some values are 0, a symmetric-log axis
+    (linear between 0 and 1, log above) so that the zeros are shown instead of dropped."""
     import matplotlib.ticker as mt
     v = d[col + "_bt"]
-    if log and (v <= 0).any():
-        flag(f"{col}: {int((v <= 0).sum())} biopsy(ies) with 0 per mm² cannot be shown on the log axis")
-    data = [v[(d.esc_2y == g) & v.notna() & ((v > 0) if log else True)].to_numpy() for g in (0, 1)]
+    nz = int((v <= 0).sum()) if log else 0
+    if nz:
+        note(f"  {col}: {nz} biopsy(ies) with 0 per mm² -> symmetric-log axis (linear below 1), zeros shown at 0")
+    data = [v[(d.esc_2y == g) & v.notna()].to_numpy() for g in (0, 1)]
     ax.boxplot(data, positions=[0, 1], widths=0.55, showfliers=False, patch_artist=True,
                medianprops=dict(color="black", lw=1), boxprops=dict(fc="#F4F4F4", ec="#888", lw=0.7),
                whiskerprops=dict(lw=0.7, color="#888"), capprops=dict(lw=0.7, color="#888"))
     for g in (0, 1):
-        sub = d[(d.esc_2y == g) & v.notna() & ((v > 0) if log else True)]
+        sub = d[(d.esc_2y == g) & v.notna()]
         xj = g + rng.uniform(-0.16, 0.16, len(sub))
         on = (sub.On_steroids == 1).to_numpy()
         ax.scatter(xj[on], sub[col + "_bt"][on], s=13, c=G_COL[g], lw=0.6, edgecolors=G_COL[g], zorder=3)
         ax.scatter(xj[~on], sub[col + "_bt"][~on], s=13, facecolors="white", edgecolors=G_COL[g], lw=0.8, zorder=3)
-    if log:
+    if log and nz:
+        ax.set_yscale("symlog", linthresh=1, linscale=0.4)
+        top = float(np.nanmax(v)) if v.notna().any() else 10
+        ticks = [0] + [t for t in (1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000) if t <= top * 1.05]
+        ax.set_yticks(ticks)
+        ax.yaxis.set_major_formatter(mt.FuncFormatter(lambda x, _: f"{x:g}"))
+        ax.yaxis.set_minor_locator(mt.NullLocator())
+        ax.set_ylim(-0.15, top * 1.3)
+    elif log:
         ax.set_yscale("log")
         ax.yaxis.set_major_locator(mt.LogLocator(base=10, subs=(1.0, 2.0, 5.0)))
         ax.yaxis.set_minor_locator(mt.LogLocator(base=10, subs=np.arange(1, 10) * 1.0))
@@ -191,10 +207,11 @@ def box_panel(ax, d, col, log, rng, ylab):
     ax.set_xticklabels(["MTE\nno", "MTE\nyes"], fontsize=6.5)
     for tl, g in zip(ax.get_xticklabels(), (0, 1)):
         tl.set_color(G_COL[g])
-    ax.set_ylabel(ylab, fontsize=6.5, labelpad=2)
+    ax.set_ylabel(ylab + (" (0 shown)" if nz else ""), fontsize=6.5, labelpad=2)
     ax.tick_params(axis="y", labelsize=6)
     ax.set_xlim(-0.6, 1.6)
     clean_axes(ax)
+    return nz
 
 
 def steroid_legend(fig, x, y):
@@ -318,6 +335,100 @@ def map_cols(zoom):
     return cols
 
 
+MYELOID = ["Mast_cell", "Monocyte", "Macrophage", "IFN_response_macrophage", "mregDC", "pDC", "Eosinophil", "Neutrophil"]
+LYMPHOID = ["B_cell", "CD4_T", "CD8_T", "Naive_central_memory_T", "Plasma_cell", "Tfh", "Treg", "Proliferating (Immune)"]
+
+
+def definition_check(ctx, d, a):
+    """Which count in the core's cells does each score column match? Spearman rho and the median relative difference
+    between the score value and the count, over the 28 (one core each). Picks the labels of the mono / mac map."""
+    from itertools import combinations
+    from scipy.stats import spearmanr
+    note("== do the score columns match counts in the core's cells? (the 28, one core each)")
+    c = ctx.cells[ctx.cells.core_id.isin(d.core_id)]
+    if "compartment" in c:
+        ck = c.compartment.map({"Epithelium": "epi", "Immune": "imm", "Stroma": "str"}).fillna("other")
+    else:
+        ck = c.label.map(f3.lineage).map({"epithelial": "epi", "immune": "imm", "stromal": "str"}).fillna("other")
+    idx = d.core_id.to_numpy()
+    lab = pd.crosstab(c.core_id, c.label).reindex(idx).fillna(0)
+    nc = pd.crosstab(c.core_id, ck).reindex(idx).fillna(0)
+    ar = ctx.qc.set_index("core_id").area_mm2.reindex(idx).to_numpy(float)
+    imm_labels = sorted(set(c.label[ck == "imm"]))
+
+    def L(labels):
+        return lab[[l for l in labels if l in lab.columns]].sum(axis=1).to_numpy(float)
+
+    def comp(k):
+        return nc[k].to_numpy(float) if k in nc else np.zeros(len(idx))
+    n_all = lab.sum(axis=1).to_numpy(float)
+    den = {"all cells": n_all, "immune cells": comp("imm"), "epithelial cells": comp("epi"),
+           "stromal cells": comp("str"), "non-epithelial cells": n_all - comp("epi"),
+           "myeloid cells (" + ", ".join(MYELOID) + ")": L(MYELOID),
+           "immune cells without lymphocytes / plasma cells": comp("imm") - L(LYMPHOID)}
+    with np.errstate(divide="ignore", invalid="ignore"):
+        cand = {"XEN_comp_Tuft_pct": {f"Tuft, % of {k}": (["Tuft"], 100 * L(["Tuft"]) / den[k])
+                                      for k in ("all cells", "epithelial cells")},
+                "XEN_Mast_per_mm2": {"Mast_cell per mm² of core": (["Mast_cell"], L(["Mast_cell"]) / ar)}}
+        mp = {f"Mast_cell, % of {k}": (["Mast_cell"], 100 * L(["Mast_cell"]) / v) for k, v in den.items()}
+        cand["XEN_Mast_pct_immune"] = mp
+        cand["XEN_comp_Mast_cell_pct"] = mp
+        mono = {}
+        for k in (1, 2, 3):
+            for sub in combinations(["Monocyte", "Macrophage", "IFN_response_macrophage"], k):
+                mono[" + ".join(sub) + " per mm²"] = (list(sub), L(sub) / ar)
+        for l in imm_labels:
+            if l not in ("Monocyte", "Macrophage", "IFN_response_macrophage"):
+                mono[l + " per mm²"] = ([l], L([l]) / ar)
+        cand["XEN_Inflam_mono_mac_per_mm2"] = mono
+    rows, best = [], {}
+    for col, cs in cand.items():
+        sv = d[col + "_bt"].to_numpy(float)
+        for nm, (labels, v) in cs.items():
+            ok = np.isfinite(sv) & np.isfinite(v)
+            if ok.sum() < 5:
+                continue
+            rho = spearmanr(sv[ok], v[ok]).correlation if np.ptp(v[ok]) > 0 and np.ptp(sv[ok]) > 0 else np.nan
+            mean_ = (np.abs(sv[ok]) + np.abs(v[ok])) / 2
+            rel = np.median(np.where(mean_ > 0, np.abs(sv[ok] - v[ok]) / np.where(mean_ > 0, mean_, 1), 0))
+            pos = ok & (v > 0)
+            ratio = np.median(sv[pos] / v[pos]) if pos.sum() else np.nan
+            rows.append({"score_column": col, "count_in_core": nm, "n": int(ok.sum()), "spearman_rho": rho,
+                         "median_relative_difference": rel, "median_ratio_score_to_count": ratio,
+                         "median_count_MTE_no": np.nanmedian(v[d.esc_2y.to_numpy() == 0]),
+                         "median_count_MTE_yes": np.nanmedian(v[d.esc_2y.to_numpy() == 1]),
+                         "auc_count": auc(v, d.esc_2y.to_numpy(float)), "_labels": labels})
+    t = pd.DataFrame(rows)
+    t["matches"] = (t.spearman_rho >= 0.9) & (t.median_relative_difference <= 0.25)
+    for col, g in t.groupby("score_column", sort=False):
+        g = g.sort_values(["matches", "spearman_rho", "median_relative_difference"], ascending=[False, False, True])
+        b = g.iloc[0]
+        best[col] = b
+        note(f"  {col}: closest = {b.count_in_core} (rho {b.spearman_rho:.2f}, median relative difference "
+             f"{100 * b.median_relative_difference:.0f}%, score / count {b.median_ratio_score_to_count:.2f})"
+             + ("" if b.matches else " -- NO count in the core's cells matches this column"))
+        for _, r in g.iloc[1:3].iterrows():
+            note(f"      next: {r.count_in_core} (rho {r.spearman_rho:.2f}, rel. diff. {100 * r.median_relative_difference:.0f}%)")
+    t.drop(columns="_labels").to_csv(os.path.join(ctx.out, "fig_v4_definition_check.csv"), index=False,
+                                     float_format="%.6g")
+    # labels of the mono / mac map column
+    b = best.get("XEN_Inflam_mono_mac_per_mm2")
+    if a.monomac_labels != "auto":
+        MONO_LABELS[:] = [x.strip() for x in a.monomac_labels.split(",") if x.strip()]
+        note(f"  mono / mac map: labels from --monomac-labels: {', '.join(MONO_LABELS)}")
+    elif b is not None and b.matches:
+        MONO_LABELS[:] = list(b._labels)
+        note(f"  mono / mac map: the score column matches {' + '.join(MONO_LABELS)} -> these labels are highlighted")
+    else:
+        flag("XEN_Inflam_mono_mac_per_mm2 matches no label set in the core's cells; the map highlights "
+             f"{' + '.join(MONO_LABELS)} (Brief 3 mono_mac), so the map does not show what the score counts")
+    for col in ("XEN_Mast_pct_immune", "XEN_comp_Mast_cell_pct", "XEN_comp_Tuft_pct"):
+        if col in best and not best[col].matches:
+            flag(f"{col} matches no count in the core's cells (closest: {best[col].count_in_core})")
+    ctx.mono_counted = dict(zip(idx, L(MONO_LABELS) / ar))
+    return t
+
+
 def figure_maps(a, ctx, d, cf):
     note("== Figure 3M (figK_core_maps_v4)")
     nancy_of = dict(zip(ctx.ab.core_id, ctx.ab.nancy_tma))
@@ -343,13 +454,9 @@ def figure_maps(a, ctx, d, cf):
                  f"{dd.loc[cid, 'XEN_Mast_per_mm2_bt']:.0f} per mm², mono / mac {dd.loc[cid, 'XEN_Inflam_mono_mac_per_mm2_bt']:.0f} "
                  f"per mm²; counted in the core's cells: tuft {c2.loc[cid, 'tuft_pct_all']:.2f}%, mast "
                  f"{c2.loc[cid, 'mast_per_mm2']:.0f} per mm², mono / mac ({' + '.join(MONO_LABELS)}) "
-                 f"{c2.loc[cid, 'mono_mac_per_mm2']:.0f} per mm²")
+                 f"{ctx.mono_counted.get(cid, np.nan):.0f} per mm²")
     hdr = "Spatial transcriptomics, whole core per biopsy (same scale); highlighted cells drawn on top"
     rows = map_rows(sel, d, nancy_of, zoom)
-    import inspect
-    if "zoom_hl" not in inspect.getsource(b2.map_block):
-        stop("06b_uc_fig3_brief2.py next to this script is an old version (no per-row zoom highlights): copy the "
-             "current 06b, otherwise both zooms show all three cell types")
     hl = map_cols(True)[-1]["hl"]
     for i, r in enumerate(rows):          # zoom: tuft + mast cells in the top core, monocytes / macrophages below
         r["zoom_hl"] = hl[:2] if i == 0 else hl[2:]
@@ -366,6 +473,10 @@ def figure_maps(a, ctx, d, cf):
 def main(argv=None):
     a = parse_args(argv)
     MAST[0] = a.mast_colour
+    import inspect
+    if "zoom_hl" not in inspect.getsource(b2.map_block):
+        stop(f"{os.path.join(HERE, '06b_uc_fig3_brief2.py')} is an old version (no per-row zoom highlights): copy the "
+             "current 06b next to this script (check with md5sum), otherwise both zooms show all three cell types")
     os.makedirs(a.out_dir, exist_ok=True)
     add_fonts(a.font_path)
     ctx = b2.load_all(a)
@@ -376,6 +487,7 @@ def main(argv=None):
     cf = b3.feature_table(ctx.cells, ctx.qc[ctx.qc.core_id.isin(d.core_id)][["core_id", "area_mm2"]])
     cf = cf.merge(ctx.qc[["core_id", "area_mm2"]].rename(columns={"area_mm2": "core_area_mm2"}), on="core_id", how="left")
     figure_J(d, sa, ctx.out, a.seed)
+    definition_check(ctx, d, a)
     figure_maps(a, ctx, d, cf)
     x = figure_mast(d, sa, cf, ctx.out, a.seed)
     keep = ["core_id", "MolRem", "esc_2y", "On_steroids", "Endo_Mayo"] + \
