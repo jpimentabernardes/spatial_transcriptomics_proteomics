@@ -455,7 +455,7 @@ def map_block(fig, cells, rows, cols, x0, y0, pw, label_w=1.05, gene_counts=None
                     s_.set_color("#333")
                 ax.plot([zx + 0.05 * zoom_w, zx + 0.05 * zoom_w + 100], [zy + 0.94 * zoom_w] * 2, color="black", lw=1.4,
                         solid_capstyle="butt")
-                ax.text(zx + 0.05 * zoom_w + 50, zy + 0.91 * zoom_w, "100 µm", ha="center", va="bottom", fontsize=fs - 1)
+                ax.text(zx + 0.05 * zoom_w + 50, zy + 0.895 * zoom_w, "100 µm", ha="center", va="bottom", fontsize=fs - 1)
             else:
                 ax.set_xlim(cx - half, cx + half)
                 ax.set_ylim(cy + half, cy - half)
@@ -557,13 +557,14 @@ def draw_grid(cells, rows, cols, out, name, gene_counts=None, header=None, foote
     foot = footer.split("\n") if footer else []
     hdr_h = 0.3 if header else 0.05
     foot_h = 0.06 + 0.15 * len(foot)
-    W, H = bw + leg_w + 0.15, bh + hdr_h + foot_h
+    gap = 0.15 + (0.35 if cols and len(spec_hl(cols[-1])) > 1 else 0)   # room for a mini-legend under the last column
+    W, H = bw + leg_w + gap, bh + hdr_h + foot_h
     fig = plt.figure(figsize=(W, H))
     map_block(fig, cells, rows, cols, 0.05, foot_h, pw, label_w=label_w, gene_counts=gene_counts, fs=fs,
               row_titles=row_titles)
     if legend:
         sub = cells[cells.core_id.isin([r["core_id"] for r in rows])]
-        celltype_legend(fig, sub, 0.05 + bw + 0.15, H - hdr_h - 0.02, fs=fs - 1, vertical=True)
+        celltype_legend(fig, sub, 0.05 + bw + gap, H - hdr_h - 0.02, fs=fs - 1, vertical=True)
     if header:
         fig.text(0.05 / W + label_w / W, 1 - 0.06 / H, header, ha="left", va="top", fontsize=fs + 0.5, color="#555")
     for k, line in enumerate(foot):

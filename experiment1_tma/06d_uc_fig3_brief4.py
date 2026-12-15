@@ -346,6 +346,10 @@ def figure_maps(a, ctx, d, cf):
                  f"{c2.loc[cid, 'mono_mac_per_mm2']:.0f} per mm²")
     hdr = "Spatial transcriptomics, whole core per biopsy (same scale); highlighted cells drawn on top"
     rows = map_rows(sel, d, nancy_of, zoom)
+    import inspect
+    if "zoom_hl" not in inspect.getsource(b2.map_block):
+        stop("06b_uc_fig3_brief2.py next to this script is an old version (no per-row zoom highlights): copy the "
+             "current 06b, otherwise both zooms show all three cell types")
     hl = map_cols(True)[-1]["hl"]
     for i, r in enumerate(rows):          # zoom: tuft + mast cells in the top core, monocytes / macrophages below
         r["zoom_hl"] = hl[:2] if i == 0 else hl[2:]
