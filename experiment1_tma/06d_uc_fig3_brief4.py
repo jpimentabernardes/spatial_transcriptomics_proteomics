@@ -44,6 +44,8 @@ clean_axes, auc = b2.clean_axes, b2.auc
 G_COL, G_NAME = f3.G_COL, f3.G_NAME
 
 TUFT_COL, MAST_COL = "#6A3D8A", "#7a8b8b"      # tuft as in v3; mast = the Brief 1 palette colour of mast cells
+MONO_COL = "#36648b"                            # the Brief 1 palette colour of macrophages
+MONO_LABELS = ["Monocyte", "Macrophage", "IFN_response_macrophage"]   # as mono_mac in Brief 3
 # score column, panel name, unit, log1p in the file, expected AUC, expected p, expected direction (brief 4)
 J_FEATS = [("XEN_comp_Tuft_pct", "Tuft cells", "% of all cells", False, 0.77, 0.036, None),
            ("XEN_Mast_per_mm2", "Mast cells", "per mm²", True, 0.68, 0.16, None),
@@ -295,7 +297,8 @@ def map_rows(sel, d, nancy_of, zoom):
         nn = f"{nn:.0f}" if pd.notna(nn) else "NA"
         lab = " · ".join([G_NAME[r.esc_2y], f"eMayo {em}", f"Nancy (TMA) {nn}", st,
                           f"spatial score {signed(r.score_z)}"]) + f"   ({r.core_id})"
-        ann = {"Tuft": f"{q.XEN_comp_Tuft_pct_bt:.2f}% of all cells", "Mast_cell": f"{q.XEN_Mast_per_mm2_bt:.0f} per mm²"}
+        ann = {"Tuft": f"{q.XEN_comp_Tuft_pct_bt:.2f}% of all cells", "Mast_cell": f"{q.XEN_Mast_per_mm2_bt:.0f} per mm²",
+               "mono_mac": f"{q.XEN_Inflam_mono_mac_per_mm2_bt:.0f} per mm²"}
         rows.append({"core_id": r.core_id, "colour": G_COL[r.esc_2y], "label": lab, "ann": ann,
                      "zoom": (zoom or {}).get(r.core_id)})
     return rows
@@ -305,10 +308,13 @@ def map_cols(zoom):
     mc = MAST[0]
     cols = [{"kind": "celltype", "key": "celltype", "title": "Called cell types"},
             {"kind": "label", "key": "Tuft", "title": "Tuft cells", "colour": TUFT_COL},
-            {"kind": "label", "key": "Mast_cell", "title": "Mast cells", "colour": mc}]
+            {"kind": "label", "key": "Mast_cell", "title": "Mast cells", "colour": mc},
+            {"kind": "multi", "key": "mono_mac", "title": "Inflamm. monocytes /\nmacrophages",
+             "hl": [("Monocytes / macrophages", "label", MONO_LABELS, MONO_COL)]}]
     if zoom:
         cols.append({"kind": "zoom", "key": "zoom", "title": "Zoom (300 µm)",
-                     "hl": [("Tuft cells", "label", ["Tuft"], TUFT_COL), ("Mast cells", "label", ["Mast_cell"], mc)]})
+                     "hl": [("Tuft cells", "label", ["Tuft"], TUFT_COL), ("Mast cells", "label", ["Mast_cell"], mc),
+                            ("Mono / macrophages", "label", MONO_LABELS, MONO_COL)]})
     return cols
 
 
@@ -324,16 +330,20 @@ def figure_maps(a, ctx, d, cf):
     n0, n1 = int((d.esc_2y == 0).sum()), int((d.esc_2y == 1).sum())
     t0, t1 = med(d, "XEN_comp_Tuft_pct_bt", 0), med(d, "XEN_comp_Tuft_pct_bt", 1)
     m0, m1 = med(d, "XEN_Mast_per_mm2_bt", 0), med(d, "XEN_Mast_per_mm2_bt", 1)
+    i0, i1 = med(d, "XEN_Inflam_mono_mac_per_mm2_bt", 0), med(d, "XEN_Inflam_mono_mac_per_mm2_bt", 1)
     foot = (f"Group medians, 28 biopsies (MTE no n = {n0} vs MTE yes n = {n1}): tuft cells {t0:.2f}% vs {t1:.2f}% of all "
-            f"cells; mast cells {m0:.0f} vs {m1:.0f} per mm².")
+            f"cells; mast cells {m0:.0f} vs {m1:.0f} per mm²;\ninflammatory monocytes / macrophages {i0:.0f} vs {i1:.0f} per mm² "
+            f"(score columns; maps: {', '.join(MONO_LABELS)}).")
     note("  legend line: " + foot)
     dd = d.set_index("core_id")
     c2 = cf.set_index("core_id")
     for cid in dict.fromkeys(list(sel.core_id) + [c.strip() for c in a.supp_cores.split(",") if c.strip()]):
         if cid in dd.index and cid in c2.index:
             note(f"  {cid}: score columns tuft {dd.loc[cid, 'XEN_comp_Tuft_pct_bt']:.2f}% of all cells, mast "
-                 f"{dd.loc[cid, 'XEN_Mast_per_mm2_bt']:.0f} per mm²; counted in the core's cells: tuft "
-                 f"{c2.loc[cid, 'tuft_pct_all']:.2f}%, mast {c2.loc[cid, 'mast_per_mm2']:.0f} per mm²")
+                 f"{dd.loc[cid, 'XEN_Mast_per_mm2_bt']:.0f} per mm², mono / mac {dd.loc[cid, 'XEN_Inflam_mono_mac_per_mm2_bt']:.0f} "
+                 f"per mm²; counted in the core's cells: tuft {c2.loc[cid, 'tuft_pct_all']:.2f}%, mast "
+                 f"{c2.loc[cid, 'mast_per_mm2']:.0f} per mm², mono / mac ({' + '.join(MONO_LABELS)}) "
+                 f"{c2.loc[cid, 'mono_mac_per_mm2']:.0f} per mm²")
     hdr = "Spatial transcriptomics, whole core per biopsy (same scale); highlighted cells drawn on top"
     b2.draw_grid(ctx.cells, map_rows(sel, d, nancy_of, zoom), map_cols(not a.no_zoom), ctx.out, "figK_core_maps_v4",
                  header=hdr, footer=foot, pw=1.6, label_w=0.05, row_titles=True)
