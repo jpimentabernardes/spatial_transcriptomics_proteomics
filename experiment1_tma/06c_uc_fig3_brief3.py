@@ -61,6 +61,7 @@ FEATS = [  # id, name, labels, compartment of the "% of compartment" version
 ]
 FNAME = {f: n for f, n, _, _ in FEATS}
 FNAME.update({"N8": "Niche N8", "N1": "Niche N1"})
+SHORT = {"mono_mac": "Inflamm. mono / macrophages"}
 COMP_NAME = {"epi": "% of epithelium", "imm": "% of immune cells"}
 VERSIONS = [("pct_all", "% of all cells"), ("pct_comp", "% of compartment"), ("per_mm2", "per mm²")]
 # primary version (main figure): % of epithelium / % of immune cells / % of all cells for the niches
@@ -68,8 +69,12 @@ PRIMARY = [("tuft", "tuft_pct_comp"), ("stem", "stem_pct_comp"), ("ta", "ta_pct_
            ("colo_early", "colo_early_pct_comp"), ("mono_mac", "mono_mac_pct_comp"), ("N1", "N1_pct_all"),
            ("N8", "N8_pct_all")]
 EPI4 = ["tuft", "stem", "ta", "pcm"]
+# supplementary panels A / B (Brief 4: mast cells and inflammatory monocytes / macrophages replace stem and TA cells)
+AB4 = [("tuft", "tuft_pct_comp", "% of epithelium"), ("mast", "mast_per_mm2", "per mm²"),
+       ("mono_mac", "mono_mac_per_mm2", "per mm²"), ("pcm", "pcm_pct_comp", "% of epithelium")]
 SEC2 = ["tuft", "stem", "ta", "pcm", "colo_early", "mono_mac", "N8"]   # forest plots C / D
-COL = {"tuft": "#6A3D8A", "stem": "#B03060", "ta": "#bc6ead", "pcm": "#27408b", "N8": "#7A4FB0"}
+COL = {"tuft": "#6A3D8A", "stem": "#B03060", "ta": "#bc6ead", "pcm": "#27408b", "N8": "#7A4FB0",
+       "mast": "#7a8b8b", "mono_mac": "#36648b"}   # mast / macrophages: the Brief 1 palette colours
 CRYPT_GENES = ["LGR5", "ASCL2", "OLFM4", "SOX9", "RNF43", "ATOH1", "SPDEF", "CLCA1", "ITLN1", "RETNLB", "MKI67"]
 N_BOOT = [2000]
 EST_STYLE = {"unadjusted": ("o", "#222222"), "adj. eMayo": ("s", "#6b6b6b"),
@@ -400,8 +405,7 @@ def box_by(ax, groups, labels, colour, rng, title, ylab=None):
 def activity_stats(ab):
     from scipy.stats import kruskal
     rows = []
-    for f in EPI4:
-        c = f"{f}_pct_comp"
+    for f, c, _ in AB4:
         d = ab[ab[c].notna()]
         rho, p, n = spearman(d.nancy_tma, d[c])
         r = {"feature": FNAME[f], "column": c, "spearman_rho_nancy": rho, "spearman_p": p, "n_cores_nancy": n}
@@ -441,25 +445,23 @@ def supp_figure(ab, bb, d28, t, act, mte_all, ster, den, ster_tab, out, cells, r
     a_ = act.set_index("column")
     # ---- A: by Nancy (TMA), all QC cores
     head(0.05, dA, "A  Across activity: TMA Nancy index, all QC cores (Spearman)")
-    for i, f in enumerate(EPI4):
-        c = f"{f}_pct_comp"
+    for i, (f, c, unit) in enumerate(AB4):
         ax = ax_in(0.55 + i * 1.7, dA_ax, pw_, ph_)
         d = ab[ab[c].notna() & ab.nancy_tma.notna()]
         r = a_.loc[c]
         box_by(ax, [d[c][d.nancy_tma == k].to_numpy() for k in range(5)],
                [f"{k}\n{int(r[f'n_nancy{k}'])}" for k in range(5)], COL[f], rng,
-               f"{FNAME[f]}\nρ = {signed(r.spearman_rho_nancy)}, {fmt_p(r.spearman_p)}", "% of epithelium" if i == 0 else None)
+               f"{SHORT.get(f, FNAME[f])}\nρ = {signed(r.spearman_rho_nancy)}, {fmt_p(r.spearman_p)}", unit)
     fig.text(0.05 / FW, top(dA_ax + ph_ + 0.04) / H, "Nancy\nn", fontsize=5.8, va="top", ha="left", color="#555")
     # ---- B: by CDC group
     head(0.05, dB, "B  Across CDC groups, all QC cores (Kruskal–Wallis)")
-    for i, f in enumerate(EPI4):
-        c = f"{f}_pct_comp"
+    for i, (f, c, unit) in enumerate(AB4):
         ax = ax_in(0.55 + i * 1.7, dB_ax, pw_, ph_)
         d = ab[ab[c].notna() & ab.Group.notna()]
         r = a_.loc[c]
         box_by(ax, [d[c][d.Group == g].to_numpy() for g in GROUP_LEVELS],
                [f"{g.replace('non-CDC-like', 'non-CDC-l.')}\n{int(r['n_' + g])}" for g in GROUP_LEVELS], COL[f], rng,
-               f"{FNAME[f]}\n{fmt_p(r.kruskal_p_group)}", "% of epithelium" if i == 0 else None)
+               f"{SHORT.get(f, FNAME[f])}\n{fmt_p(r.kruskal_p_group)}", unit)
     # ---- C: OR per SD for MTE, all biopsies (3 estimates)
     head(0.05, dC, "C  Association with MTE, all biopsies (OR per SD)")
     ax = ax_in(1.85, dC_ax, 1.6, hC)
@@ -473,6 +475,9 @@ def supp_figure(ab, bb, d28, t, act, mte_all, ster, den, ster_tab, out, cells, r
             ax.scatter(d.loc[f, "OR"], yy, marker=mk, s=14, c=colr, lw=0, zorder=3)
     ax.axvline(1, color="#BBB", lw=0.6)
     ax.set_xscale("log")
+    import matplotlib.ticker as mt
+    ax.xaxis.set_major_formatter(mt.FuncFormatter(lambda x, _: f"{x:g}"))
+    ax.xaxis.set_minor_formatter(mt.NullFormatter())
     ax.set_yticks(range(nC))
     ax.set_yticklabels([pname(dict(PRIMARY)[f]) for f in SEC2], fontsize=5.8)
     ax.set_ylim(nC - 0.5, -0.6)
@@ -533,13 +538,13 @@ def supp_figure(ab, bb, d28, t, act, mte_all, ster, den, ster_tab, out, cells, r
     head(tx, dE, "D (cont.)  MTE no, 28 biopsies: medians by steroid status (descriptive)")
     if len(ster_tab):
         n_sf, n_on = int(ster_tab.n_steroid_free.iloc[0]), int(ster_tab.n_on_steroids.iloc[0])
-        c1, c2 = tx + 2.55, tx + 3.3
+        c1, c2 = tx + 2.75, tx + 3.4
         fig.text(c1 / FW, top(dE_ax) / H, f"steroid-free\n(n = {n_sf})", fontsize=5.8, ha="right", va="top", weight="bold")
         fig.text(c2 / FW, top(dE_ax) / H, f"on steroids\n(n = {n_on})", fontsize=5.8, ha="right", va="top", weight="bold")
         dd = dE_ax + 0.32
         for f, (_, r) in zip(SEC2, ster_tab.iterrows()):
             unit = "% of cells" if f == "N8" else COMP_NAME[next(cp for ff, _, _, cp in FEATS if ff == f)]
-            fig.text(tx / FW, top(dd) / H, f"{FNAME[f]} ({unit})", fontsize=5.8, va="top")
+            fig.text(tx / FW, top(dd) / H, f"{SHORT.get(f, FNAME[f])} ({unit})", fontsize=5.8, va="top")
             fig.text(c1 / FW, top(dd) / H, f"{r.median_steroid_free:.2f}", fontsize=5.8, ha="right", va="top")
             fig.text(c2 / FW, top(dd) / H, f"{r.median_on_steroids:.2f}", fontsize=5.8, ha="right", va="top")
             dd += 0.16
@@ -837,8 +842,9 @@ def main(argv=None):
 
     note("== Brief 3 section 2: features per core (% of all cells, % of compartment, per mm2)")
     ft = feature_table(cells, ctx.qc[ctx.qc.core_id.isin(ctx.ab.core_id)][["core_id", "area_mm2"]])
-    ab = ctx.ab.merge(ft, on="core_id", how="left")
-    have = ctx.have.merge(ft, on="core_id", how="left")
+    # the Brief 1 tables already hold mast_per_mm2 (same count / area): keep the section 2 columns under the plain names
+    ab = ctx.ab.merge(ft, on="core_id", how="left", suffixes=("_brief1", ""))
+    have = ctx.have.merge(ft, on="core_id", how="left", suffixes=("_brief1", ""))
     for nn in ("N1", "N8"):
         dif = np.nanmax(np.abs(ab[f"{nn}_pct_all"] - ab[f"{nn}_pct_all_v3"]))
         if dif > 1e-6:
